@@ -39,13 +39,15 @@ class _Client:
     """
     OpenAI client stub: records requests and always answers `reply`.
 
-    With `reply=CALL_TOOL` it asks for another tool call every time.
+    With `reply=CALL_TOOL` it asks for another tool call every time. Given a
+    `forced_reply`, it answers with that once told to stop calling tools.
     """
 
     CALL_TOOL = object()
 
-    def __init__(self, reply="ok", finish_reason="stop"):
+    def __init__(self, reply="ok", finish_reason="stop", forced_reply=None):
         self.reply = reply
+        self.forced_reply = forced_reply
         self.finish_reason = finish_reason
         self.requests = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
@@ -53,7 +55,9 @@ class _Client:
     def _create(self, **params):
         self.requests.append(params)
         message = SimpleNamespace(content=self.reply, tool_calls=None)
-        if self.reply is self.CALL_TOOL:
+        if self.forced_reply and params.get("tool_choice") == "none":
+            message = SimpleNamespace(content=self.forced_reply, tool_calls=None)
+        elif self.reply is self.CALL_TOOL:
             message = SimpleNamespace(content=None, tool_calls=[ChatCompletionMessageToolCall(
                 id=f"call_{len(self.requests)}", type="function",
                 function=Function(name="noop", arguments="{}"))])
@@ -385,6 +389,51 @@ class TestRequestsWithoutAnAnswer:
         reply = "Error: Maximum tool call depth (5) exceeded. This log line means..."
         teacher, _ = _agent(FrameworkTeacher, _Client(reply))
         assert teacher.teach("explain this log") == reply
+
+
+class TestMaxIterations:
+    @pytest.mark.parametrize("limit,requests", [(1, 2), (2, 3)])
+    def test_tool_rounds_stop_at_the_agents_limit(self, limit, requests):
+        futurist, client = _agent(
+            TrillionaireFuturist, _Client(_Client.CALL_TOOL), max_iterations=limit)
+        _register_noop_tool(futurist.chat_engine)
+        engine_limit = futurist.chat_engine.max_tool_call_depth
+        with pytest.raises(RuntimeError, match="tool call depth"):
+            futurist.respond("size the market")
+        # One request per allowed round, plus the one that asks for too many
+        assert len(client.requests) == requests
+        assert futurist.chat_engine.max_tool_call_depth == engine_limit
+
+    @pytest.mark.parametrize("limit,requests", [(1, 2), (None, 6)])
+    def test_model_answers_from_what_it_has_at_the_limit(self, limit, requests):
+        futurist, client = _agent(
+            TrillionaireFuturist, _Client(_Client.CALL_TOOL, forced_reply="About 3 GW"),
+            max_iterations=limit)
+        _register_noop_tool(futurist.chat_engine)
+        assert futurist.respond("size the market") == "About 3 GW"
+        # Without a limit of its own (an empty config.yaml entry) the engine's applies
+        assert len(client.requests) == requests
+
+    def test_limit_from_config_yaml_reaches_the_request(self, tmp_path):
+        config = tmp_path / "config.yaml"
+        config.write_text("agents:\n  framework_teacher:\n    max_iterations: 1\n", encoding="utf-8")
+        engine = _engine(_Client(_Client.CALL_TOOL))
+        _register_noop_tool(engine)
+        manager = AgentManager(
+            settings=Settings(openai_api_key="test-key", config_yaml_path=str(config)))
+        manager.set_current_agent(AgentType.FRAMEWORK_TEACHER, chat_engine=engine)
+        with pytest.raises(RuntimeError, match="tool call depth"):
+            manager.dispatch("negotiation")
+        assert len(engine.client.requests) == 2
+
+    def test_higher_limit_does_not_exceed_the_engines(self):
+        teacher, client = _agent(
+            FrameworkTeacher, _Client(_Client.CALL_TOOL), max_iterations=99)
+        _register_noop_tool(teacher.chat_engine)
+        teacher.chat_engine.max_tool_call_depth = 2
+        with pytest.raises(RuntimeError, match="tool call depth"):
+            teacher.teach("negotiation")
+        assert len(client.requests) == 3
 
 
 if __name__ == "__main__":

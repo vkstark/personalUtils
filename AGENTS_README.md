@@ -358,18 +358,23 @@ agents:
   transcript_analyzer:
     max_iterations: 3
     model: o3-mini
-    timeout_seconds: 600
 
   trillionaire_futurist:
     max_iterations: 5
     model: o3-mini
-    timeout_seconds: 600
 
   framework_teacher:
     max_iterations: 3
     model: o3-mini
-    timeout_seconds: 300
 ```
+
+- `max_iterations`: how many rounds of tool calls one request may make. After the last one the model has to
+  answer with what it has found. The `MAX_TOOL_CALL_DEPTH` setting (default 5) still applies if it is lower.
+- `model`: the model for every request the agent makes. Remove it to use the `models` block instead:
+  `reasoning` for full answers, `general` for the quick variants.
+
+These apply to agents created through `AgentManager`, as in the CLI. Pass `max_iterations=` and `model=` to
+an agent you create directly.
 
 ---
 

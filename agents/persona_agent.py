@@ -49,8 +49,9 @@ class PersonaAgent:
                 LLM interactions. If None, one is created from `settings`.
             settings (Optional[Settings], optional): Application settings. If
                 None, those of `chat_engine` are used, or else the defaults.
-            max_iterations (int, optional): The maximum number of iterations.
-                Defaults to 3.
+            max_iterations (int, optional): The maximum number of tool-call
+                rounds per request. The engine's own `max_tool_call_depth`
+                still applies if it is lower. Defaults to 3.
             model (Optional[str], optional): Model for every request. If None,
                 the configured model for the kind of request is used.
         """
@@ -112,6 +113,18 @@ class PersonaAgent:
         finally:
             engine.tools = tools
 
+    @contextmanager
+    def _limited_tool_rounds(self) -> Iterator[None]:
+        """Applies `max_iterations` to the engine for the length of a request."""
+        engine = self.chat_engine
+        engine_limit = engine.max_tool_call_depth
+        if self.max_iterations is not None:  # None: an empty `max_iterations:` in config.yaml
+            engine.max_tool_call_depth = min(engine_limit, max(self.max_iterations, 1))
+        try:
+            yield
+        finally:
+            engine.max_tool_call_depth = engine_limit
+
     def _ask(self, prompt: str, task_type: str) -> str:
         """
         Sends one prompt to the LLM as this agent and returns its answer.
@@ -127,7 +140,7 @@ class PersonaAgent:
         Raises:
             RuntimeError: If the engine produced no answer.
         """
-        with self._only_own_persona():
+        with self._only_own_persona(), self._limited_tool_rounds():
             # Consume the iterator (single yield for non-streaming)
             response = "".join(self.chat_engine.chat(
                 message=prompt,
