@@ -284,3 +284,24 @@ class TestAverageComplexity:
         (tmp_path / "a.py").write_text(self.SIMPLE_CLASS)
         (tmp_path / "b.py").write_text("def f(a):\n    if a:\n        pass\n" * 2)
         assert report(tmp_path)["statistics"]["avg_complexity"] == pytest.approx(14 / 12)
+
+
+class TestGlobals:
+    def test_locals_and_class_attributes_are_not_globals(self, tmp_path):
+        info = analyze(tmp_path, (
+            "LIMIT = 1\n"
+            "try:\n    import fast\n    backend = fast\nexcept ImportError:\n    fallback = None\n"
+            "def f():\n    local = 1\n    LOCAL_CONST = 2\n"
+            "class C:\n    attribute = 1\n    COLOR = 2\n"
+            "    def m(self):\n        value = 1\n"
+        ))[1]
+        assert info["constants"] == ["LIMIT"]
+        assert sorted(info["global_variables"]) == ["backend", "fallback"]
+
+    def test_annotated_and_unpacked_globals_are_listed(self, tmp_path):
+        info = analyze(tmp_path, (
+            "total: int = 3\nLIMIT: int = 5\ndeclared_only: int\n"
+            "A, (b, *rest) = 1, (2, 3)\nobj.attr = table[key] = 1\n"
+        ))[1]
+        assert info["constants"] == ["LIMIT", "A"]
+        assert sorted(info["global_variables"]) == ["b", "rest", "total"]

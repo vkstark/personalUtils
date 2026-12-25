@@ -488,6 +488,27 @@ class PythonAnalyzer:
             with open(filepath, 'r', encoding='utf-8') as file:
                 return file.read(), 'utf-8'
 
+    @staticmethod
+    def _module_level_names(tree: ast.Module) -> Iterator[str]:
+        """Names assigned at module scope, including in top-level if/try/with/for blocks"""
+        todo = deque(tree.body)
+        while todo:
+            node = todo.popleft()
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign) and node.value:
+                targets = [node.target]
+            else:
+                # Functions and classes are scopes of their own
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    todo.extend(ast.iter_child_nodes(node))
+                continue
+            for target in targets:
+                # Tuples nest; "obj.attr = ..." only loads obj, so it is not a new name
+                for item in ast.walk(target):
+                    if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store):
+                        yield item.id
+
     def analyze_file(self, filepath: str) -> FileAnalysis:
         """Analyze a single Python file"""
         try:
@@ -605,15 +626,13 @@ class PythonAnalyzer:
                 except Exception as e:
                     # Skip problematic classes but continue analysis
                     print(f"Warning: Could not analyze class '{node.name}': {e}", file=sys.stderr)
-            
-            elif isinstance(node, ast.Assign):
-                # Extract global variables and constants
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        if target.id.isupper():
-                            constants.append(target.id)
-                        else:
-                            global_variables.append(target.id)
+        
+        # Extract global variables and constants
+        for name in self._module_level_names(tree):
+            if name.isupper():
+                constants.append(name)
+            else:
+                global_variables.append(name)
         
         # Calculate complexity score
         complexity_score = sum(func.complexity for func in functions)
