@@ -79,6 +79,9 @@ ln -s $(pwd)/file_diff.py ~/bin/filediff
 echo $?  # 0 if identical, 1 if different
 ```
 
+Line endings and encodings count as differences: a CRLF and an LF copy of the
+same text are different files. Use `-w` to ignore the line endings.
+
 ## Display Modes
 
 ### Unified Diff

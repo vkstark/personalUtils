@@ -2,6 +2,7 @@
 Regression tests for FileDiff, run through its command line.
 """
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -49,3 +50,65 @@ class TestIgnoreOptionsApplyToDiffs:
         assert result.returncode == 1
         assert "new" in result.stdout
         assert marked_as_changed not in result.stdout.split("</style>")[-1].split("Legends")[0]
+
+
+class TestLineEndingsAndEncodingsAreDifferences:
+    CRLF, LF = b"a\r\nb\r\n", b"a\nb\n"
+    LATIN1, UTF8 = "caf\u00e9\n".encode("latin-1"), "caf\u00e9\n".encode("utf-8")
+
+    @pytest.mark.parametrize("old,new,option", [
+        (CRLF, LF, None), (CRLF, LF, "-i"), (LATIN1, UTF8, None), (LATIN1, UTF8, "-i"), (LATIN1, UTF8, "-b"),
+    ])
+    def test_check_does_not_call_them_identical(self, diff, old, new, option):
+        result = diff(old, new, "--check", *([option] if option else []))
+        assert result.returncode == 1
+        assert "different" in result.stdout
+
+    @pytest.mark.parametrize("mode", ALL_MODES)
+    def test_line_ending_change_is_reported(self, diff, mode):
+        assert diff(self.CRLF, self.LF, "-m", mode).returncode == 1
+
+    def test_line_ending_change_is_visible(self, diff):
+        lines = diff(self.CRLF, self.LF, "-m", "minimal").stdout.splitlines()
+        assert "- a^M" in lines
+        assert "+ a" in lines
+        assert "old has CRLF on 2 of 2 lines, new on 0 of 2" in diff(self.CRLF, self.LF).stdout
+
+    @pytest.mark.parametrize("mode", ALL_MODES)
+    def test_encoding_change_is_reported(self, diff, mode):
+        result = diff(self.LATIN1, self.UTF8, "-m", mode)
+        assert result.returncode == 1
+        assert "same text but different encodings" in result.stdout
+
+    @pytest.mark.parametrize("mode,shown", [
+        ("unified", "old has CRLF on 2 of 2 lines, new on 1 of 2"),
+        ("context", "old has CRLF on 2 of 2 lines, new on 1 of 2"),
+        ("side_by_side", "b^M"),
+        ("minimal", "- b^M\n+ b"),
+        ("html", "b^M"),
+    ])
+    def test_one_changed_line_ending_is_visible(self, diff, mode, shown):
+        """Both files contain a CR here"""
+        result = diff("a\r\nb\r\n", "a\r\nb\n", "-m", mode)
+        assert result.returncode == 1
+        assert shown in result.stdout
+        assert "No Differences Found" not in result.stdout
+
+    @pytest.mark.parametrize("mode", ["side_by_side", "minimal", "html"])
+    def test_other_invisible_changes_are_visible(self, diff, mode):
+        for old, new, shown in [
+            ("a\nb\n", "a\nb", "b[no newline]"),
+            ("a\nb\n", "\ufeffa\nb\n", "BOM"),
+            ("10%\r20%\n", "10%\n20%\n", "10%^M20%"),
+            ("x" * 200 + "\r\n", "x" * 200 + "\n", "^M"),
+        ]:
+            result = diff(old, new, "-m", mode)
+            assert result.returncode == 1
+            # Without the HTML highlighting
+            assert shown in re.sub(r"<(?!BOM)[^>]*>", "", result.stdout).replace("&nbsp;", " ")
+            assert "No Differences Found" not in result.stdout
+
+    @pytest.mark.parametrize("mode", ALL_MODES)
+    def test_encoding_change_next_to_other_changes_is_reported(self, diff, mode):
+        result = diff(self.LATIN1 + b"1\n", self.UTF8 + b"2\n", "-m", mode)
+        assert "Encodings: old is latin-1, new is utf-8" in result.stdout
