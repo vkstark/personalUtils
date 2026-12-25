@@ -621,3 +621,112 @@ class TestFileCommand:
         assert "No such file" in output(cli)
         assert "it is a folder" in output(cli)
         assert "big.txt is too large" in output(cli)
+
+
+class TestHistoryCommand:
+    """Earlier messages can be listed, searched and reread."""
+
+    @pytest.fixture
+    def cli(self, env, type_in):
+        """A CLI restarted on a saved conversation of 24 messages."""
+        cli = env.build()
+        long_answer = "intro " * 100 + "the budget is [b]40k[/b] " + "outro " * 100 + "THE END"
+        for i in range(1, 12):
+            cli.conversation.add_message(role="user", content=f"question {i}")
+            cli.conversation.add_message(role="assistant", content=f"answer {i}")
+        cli.conversation.add_message(role="user", content="what is the budget?")
+        cli.conversation.add_message(role="assistant", content=long_answer)
+        cli.conversation.add_message(role="assistant", content="[Reasoning Trace]\nbudget")
+        type_in()
+        return env.build()
+
+    def test_resumed_conversation_is_announced_and_listed(self, cli, type_in):
+        type_in("/history 4")
+
+        cli.run()
+
+        assert "Continuing a conversation of 24 messages" in output(cli)
+        listing = output(cli).split("#21", 1)[1]
+        assert "question 11" in listing and "answer 11" in listing
+        assert "question 10" not in output(cli)
+        assert "THE END" not in listing  # long messages are shortened
+
+    def test_find_shows_the_matching_part(self, cli):
+        cli.handle_command("/history find BUDGET is")
+
+        assert "#24" in output(cli) and "#23" not in output(cli)
+        assert "the budget is [b]40k[/b]" in output(cli)
+        assert "1 of 24 messages" in output(cli)
+
+    def test_one_message_in_full(self, cli):
+        cli.handle_command("/history #24")
+
+        assert "THE END" in output(cli)
+
+    PLAN = (
+        '{"steps": [{"step_number": 1, "description": "list files", "dependencies": []},'
+        ' {"step_number": 2, "description": "count files", "dependencies": [1]}]}'
+    )
+
+    def test_planned_task_reads_as_one_question_and_one_answer(self, env, type_in):
+        task = "first list the files, then count them"
+        env.openai.reply = self.PLAN  # as the plan, and as the answer to each step
+        cli = env.build()
+        type_in(task)
+        cli.run()
+        assert len(env.openai.requests) == 3
+
+        for reader in (cli, env.build()):  # in the same run and after a restart
+            spoken = [(m.role, text) for _, m, text in reader._chat_messages()]
+            assert [role for role, _ in spoken] == ["user", "assistant"]
+            assert spoken[0][1] == task
+            assert "Step 2: count files" in spoken[1][1]
+
+        cli.handle_command("/history")
+        cli.handle_command("/history find planning expert")
+        assert "2 messages in total" in output(cli)
+        assert "0 of 2 messages" in output(cli)
+
+        # The model still gets the real messages, and no display text
+        type_in("thanks")
+        cli.run()
+        sent = env.openai.requests[-1]["messages"]
+        assert "list files" in [m["content"] for m in sent]
+        assert all(set(m) <= {"role", "content"} for m in sent)
+
+    def test_interrupted_task_still_shows_the_question(self, env, type_in, monkeypatch):
+        cli = env.build()
+        env.openai.reply = self.PLAN
+        planned = cli.agent.planner.create_plan
+
+        def plan_then_interrupt(*args, **kwargs):
+            plan = planned(*args, **kwargs)
+            env.openai.error = KeyboardInterrupt()
+            return plan
+
+        monkeypatch.setattr(cli.agent.planner, "create_plan", plan_then_interrupt)
+        type_in("first list the files, then count them")
+        cli.run()
+
+        assert [text for _, _, text in cli._chat_messages()] == [
+            "first list the files, then count them",
+            "[Interrupted before the answer was complete]",
+        ]
+
+    def test_analyzer_and_file_messages_appear_as_typed(self, env, type_in, capsys):
+        (env.work / "talk.txt").write_text("Bob: secret", encoding="utf-8")
+        cli = env.build()
+        type_in("/file talk.txt who speaks?", "/agent analyzer", "Ann: hello", "/file talk.txt is it short?")
+        cli.run()
+        assert env.launch("-s", "default", "-a", "analyzer", "-p", "Eve: bye") == 0
+
+        typed = [text for _, m, text in env.build()._chat_messages() if m.role == "user"]
+        assert typed == [
+            "who speaks? [File: talk.txt]", "Ann: hello", "is it short? [File: talk.txt]", "Eve: bye",
+        ]
+
+    def test_wrong_arguments_explain_themselves(self, cli):
+        cli.handle_command("/history #99")
+        assert "No message #99" in output(cli)
+        cli.handle_command("/history yesterday")
+        assert "Usage:" in output(cli)
