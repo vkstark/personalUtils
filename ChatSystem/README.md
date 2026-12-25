@@ -41,11 +41,7 @@ Edit `config.yaml` to customize tools and behavior.
 ### 3. Run Interactive Chat
 
 ```bash
-# Run the CLI
 python -m ChatSystem
-
-# Or directly
-python ChatSystem/interface/cli.py
 ```
 
 ---
@@ -65,7 +61,7 @@ All **12 personalUtils** are available as function calling tools:
 | 7 | **FileDiff** | Compare files and show differences |
 | 8 | **GitStats** | Analyze git repository statistics |
 | 9 | **ImportOptimizer** | Optimize Python import statements |
-| 10 | **PathSketch** | Path operations (normalize, resolve, join) |
+| 10 | **PathSketch** | Visualize a directory tree |
 | 11 | **TodoExtractor** | Extract TODO/FIXME comments from code |
 | 12 | **DataConvert** | Convert between JSON, YAML, CSV, XML |
 
@@ -198,12 +194,14 @@ tools:
 ### Agent Settings
 
 ```yaml
-agent:
-  max_iterations: 5
-  enable_planning: true
-  enable_reasoning: true
-  timeout_seconds: 300
+agents:
+  task_executor:
+    max_iterations: 5
+    enable_planning: true
+    model: o3-mini
 ```
+
+Each of the four agents has its own block under `agents:`.
 
 ---
 
@@ -221,11 +219,6 @@ ChatSystem/
 │   ├── tool_registry.py   # Tool discovery and registration
 │   └── tool_executor.py   # Safe tool execution
 │
-├── agent/
-│   ├── planner.py         # Task planning
-│   ├── executor.py        # Multi-step execution
-│   └── reasoner.py        # Chain-of-thought
-│
 ├── interface/
 │   └── cli.py             # Rich-powered CLI
 │
@@ -234,6 +227,8 @@ ChatSystem/
     ├── tool_usage.py
     └── agentic_workflow.py
 ```
+
+The agents live in the top-level `agents/` package; see [AGENTS_README.md](../AGENTS_README.md).
 
 ---
 
@@ -314,7 +309,7 @@ conversation.trim_context(target_tokens=50000)
 | Function Calling | ✅ 12 tools | ❌ Manual setup |
 | Structured Outputs | ✅ 100% compliance | ⚠️ ~95% |
 | Streaming | ✅ Real-time | ✅ |
-| Context Management | ✅ Auto-trim | ❌ Manual |
+| Context Management | ✅ Auto-summarize | ❌ Manual |
 | Cost Tracking | ✅ Real-time | ❌ |
 | Agentic Workflows | ✅ Built-in | ❌ |
 | Conversation Memory | ✅ Auto-save | ❌ |
@@ -326,8 +321,8 @@ conversation.trim_context(target_tokens=50000)
 
 The system is modular and extensible:
 
-1. **Add New Tools**: Extend `tool_adapter.py` with new tool definitions
-2. **Custom Agents**: Create new agent behaviors in `agent/`
+1. **Add New Tools**: A tool must be registered in `tool_adapter.py`, `tool_executor.py` and `config.yaml`; missing one fails silently
+2. **Custom Agents**: Create new agent behaviors in `agents/`
 3. **New Interfaces**: Build web/API interfaces alongside CLI
 
 ---
@@ -362,10 +357,8 @@ ModuleNotFoundError: No module named 'openai'
 **Solution**: Run `pip install -r requirements.txt`
 
 ### Context Window Full
-```
-Warning: Context window at 95%
-```
-**Solution**: Use `/clear` command or conversation will auto-trim
+Older messages are summarized automatically once usage passes `summarize_threshold`
+(85% by default). Use `/summarize` to do it sooner, or `/clear` to start over.
 
 ---
 

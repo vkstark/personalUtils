@@ -1,0 +1,6 @@
+# Correctness checks only. Pinning the rule set keeps `ruff check` meaning the
+# same thing across ruff releases, whose default rules change.
+target-version = "py39"
+
+[lint]
+select = ["E9", "F"]

@@ -14,10 +14,9 @@ pip install -r requirements-dev.txt
 
 ### Run all tests
 ```bash
-pytest -p no:flake8 -p no:mypy
+pytest                      # whole suite
+pytest -m "not network"     # without the tests that call live servers
 ```
-> The `pytest-flake8` / `pytest-mypy` dev plugins are incompatible with current pytest and abort
-> collection, so disable them with `-p no:flake8 -p no:mypy`.
 
 ### Run tests for a specific utility
 ```bash
@@ -55,19 +54,6 @@ Tests are organized to mirror the source layout (all collected recursively under
 - `tests/test_*.py` — the 12 utility suites plus `test_tool_contracts.py` / `test_tool_result.py`
 - `tests/agents/` — TaskPlanner, Reasoner, AgentExecutor routing, AgentManager (personas + switching)
 - `tests/chatsystem/` — config/conversation, I/O batching, ToolMetrics telemetry
-
-Each utility has comprehensive test coverage including:
-
-- **FileDiff** (7 tests): File comparison modes, whitespace handling, statistics
-- **BulkRename** (7 tests): Rename modes, dry run, history tracking
-- **DataConvert** (9 tests): Format conversion, validation, error handling
-- **TodoExtractor** (10 tests): TODO detection, priority levels, author tracking
-- **SnippetManager** (11 tests): CRUD operations, search, persistence
-- **EnvManager** (11 tests): Parsing, validation, merging, comparison
-- **DuplicateFinder** (12 tests): Hash detection, size filtering, keep policies
-- **GitStats** (13 tests): Repository analysis, reports, JSON export
-- **ImportOptimizer** (10 tests): Unused imports, organization, directory scanning
-- **APITester** (13 tests): HTTP methods, error handling, history
 
 ## Fixtures
 

@@ -28,6 +28,45 @@ SUMMARY_MESSAGE_PREFIX = "[Conversation Summary -"
 MAX_SUMMARY_CHARS = 2000
 
 
+class _ApproximateEncoding:
+    """
+    Offline stand-in for a tiktoken encoding.
+
+    tiktoken downloads its vocabulary on first use, so a machine without network
+    access (or behind a strict proxy) and without a warm cache cannot build one.
+    Token counts only drive context-window bookkeeping, so an estimate beats
+    refusing to start. Errs slightly high: ~4 UTF-8 bytes per token.
+    """
+
+    name = "approximate"
+
+    def encode_ordinary(self, text: str) -> range:
+        """Return a sequence whose length approximates the token count."""
+        return range((len(text.encode("utf-8", "replace")) + 3) // 4)
+
+
+# Remembered per process so an offline machine pays for (and is warned about)
+# the failed download once, not on every ConversationManager construction.
+_fallback_encoding: Optional[_ApproximateEncoding] = None
+
+
+def _load_encoding(model: str) -> Any:
+    """Return the tiktoken encoding for `model`, or an estimate if unavailable."""
+    global _fallback_encoding
+    if _fallback_encoding is not None:
+        return _fallback_encoding
+    try:
+        try:
+            return tiktoken.encoding_for_model(model)
+        except KeyError:
+            # Unknown/unsupported model name - use the latest encoding
+            return tiktoken.get_encoding("o200k_base")
+    except Exception as e:
+        print(f"Warning: tokenizer unavailable ({type(e).__name__}); token counts will be estimates")
+        _fallback_encoding = _ApproximateEncoding()
+        return _fallback_encoding
+
+
 class Message(BaseModel):
     """
     Represents a single message in a chat conversation, conforming to the
@@ -188,11 +227,7 @@ class ConversationManager:
             print(f"Warning: Could not create history directory: {e}")
 
         # Initialize tokenizer
-        try:
-            self.encoding = tiktoken.encoding_for_model(model)
-        except KeyError:
-            # Fallback for unknown/unsupported models - use latest encoding
-            self.encoding = tiktoken.get_encoding("o200k_base")
+        self.encoding = _load_encoding(model)
 
         # Seed the system prompt and load prior history inside one save batch.
         # Ordering/batching is load-bearing: add_message auto-saves with O_TRUNC,
