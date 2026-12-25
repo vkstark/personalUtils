@@ -2,6 +2,8 @@
 Regression tests for SnippetManager: the store must never lose snippets.
 """
 import json
+import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -26,10 +28,10 @@ def store(tmp_path):
 @pytest.fixture
 def cli(store):
     """Run the CLI against the temporary store"""
-    def run(*args):
+    def run(*args, **kwargs):
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--no-color", "--storage", str(store), *args],
-            capture_output=True, text=True, encoding="utf-8", timeout=30,
+            capture_output=True, text=True, encoding="utf-8", timeout=30, **kwargs,
         )
     return run
 
@@ -62,3 +64,56 @@ class TestUnreadableStore:
         assert result.returncode == 1
         assert result.stdout == ""
         assert "entry 2 is invalid" in result.stderr
+
+
+class TestInterruptedSave:
+    """A save that fails half-way must leave the previous store in place."""
+
+    def test_text_that_cannot_be_encoded_keeps_store(self, cli, store):
+        cli("add", "-t", "Precious", "-l", "python", "-c", "print()")
+        before = store.read_text()
+
+        # A Latin-1 byte typed or pasted into a UTF-8 shell reaches Python as a surrogate
+        result = cli("add", "-t", b"caf\xe9", "-l", "python", "-c", "x")
+
+        assert result.returncode == 1
+        assert store.read_text() == before
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs setrlimit")
+    def test_running_out_of_space_keeps_store(self, cli, store):
+        import resource
+
+        cli("add", "-t", "Precious", "-l", "python", "-c", "print()")
+        before = store.read_text()
+
+        def limit_file_size():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+
+        result = cli("add", "-t", "Big", "-l", "python", "-c", "x" * 20000,
+                     env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                     preexec_fn=limit_file_size)
+
+        assert result.returncode == 1
+        assert store.read_text() == before
+        assert list(store.parent.glob(".snippets.json.*")) == []  # no temp file left
+
+    def test_previous_version_is_kept_as_private_backup(self, cli, store):
+        cli("add", "-t", "Precious", "-l", "python", "-c", "print()")
+        before = store.read_text()
+
+        cli("delete", "precious", "-y")
+
+        backup = store.with_name("snippets.json.bak")
+        assert backup.read_text() == before
+        assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+
+    def test_symlinked_store_stays_a_symlink(self, cli, store, tmp_path):
+        real = tmp_path / "dotfiles.json"
+        real.write_text(json.dumps([entry("first")]))
+        store.symlink_to(real)
+
+        cli("add", "-t", "Second", "-l", "python", "-c", "x")
+
+        assert store.is_symlink()
+        assert [s["id"] for s in json.loads(real.read_text())] == ["first", "second"]
+        assert (tmp_path / "dotfiles.json.bak").exists()
