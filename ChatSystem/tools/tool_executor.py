@@ -94,6 +94,10 @@ def _child_env() -> Dict[str, str]:
         k: v for k, v in os.environ.items()
         if not any(frag in k.upper() for frag in _SENSITIVE_ENV_FRAGMENTS)
     }
+    # The tools print non-ASCII ("✓", box drawing, any filename). Pin their pipes
+    # to UTF-8 so they don't crash under a legacy locale or code page, and let
+    # undecodable filename bytes through for the parent to replace.
+    env["PYTHONIOENCODING"] = "utf-8:surrogateescape"
     # Flush as it goes, so a timeout still has the output produced so far.
     env["PYTHONUNBUFFERED"] = "1"
     return env
@@ -776,8 +780,10 @@ class ToolExecutor:
         try:
             result = subprocess.run(
                 cmd,
+                stdin=subprocess.DEVNULL,  # never wait on, or eat, the chat's own input
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=self.timeout,
                 check=False,
                 shell=False,  # Explicitly disable shell for security

@@ -7,6 +7,7 @@ need the network or a deliberate failure, a stub script stands in for it (see
 stub_tool), so the executor's own handling is still exercised for real.
 """
 
+import os
 import shlex
 import subprocess
 import sys
@@ -406,3 +407,36 @@ class TestSnippetFilters:
         result = executor.execute("manage_code_snippets", query)
         assert "Quick sort" in result.stdout
         assert "Docker run" not in result.stdout
+
+
+class TestChildStreams:
+    """The pipes to a tool must not depend on the parent's terminal or locale."""
+
+    @pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason="filenames are Unicode there")
+    def test_non_utf8_filename_does_not_fail_the_listing(self, tmp_path):
+        (tmp_path / "readme.txt").write_text("")
+        with open(os.path.join(os.fsencode(tmp_path), b"caf\xe9.txt"), "w"):
+            pass
+        result = ToolExecutor().execute("visualize_directory_tree", {"path": str(tmp_path)})
+        assert result.status == ToolStatus.SUCCESS, result.error_message
+        assert "readme.txt" in result.stdout and "caf\ufffd.txt" in result.stdout
+
+    def test_tools_work_when_the_default_encoding_is_a_legacy_code_page(self, tmp_path, monkeypatch):
+        (tmp_path / "a.py").write_text("print('hi')\n")
+        # What a tool gets by default on Windows, where pipes use the ANSI code page
+        monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+        for function in ("visualize_directory_tree", "optimize_python_imports"):
+            result = ToolExecutor().execute(function, {"path": str(tmp_path)})
+            assert result.status == ToolStatus.SUCCESS, (function, result.error_message)
+        assert "\u2713" in result.stdout
+
+    def test_tool_does_not_read_the_chat_input(self, tmp_path):
+        stub_tool(tmp_path, "TodoExtractor/todo_extractor.py", "import sys; print('got', repr(sys.stdin.read()))")
+        chat = (
+            "import sys; from ChatSystem.tools.tool_executor import ToolExecutor\n"
+            f"print(ToolExecutor(utils_dir={str(tmp_path)!r}).execute('extract_todos', {{'path': '.'}}).stdout)\n"
+            "print('next message:', sys.stdin.readline())"
+        )
+        done = subprocess.run([sys.executable, "-c", chat], input="what I typed next\n",
+                              cwd=ToolExecutor().utils_dir, capture_output=True, encoding="utf-8")
+        assert "next message: what I typed next" in done.stdout, done.stdout + done.stderr
