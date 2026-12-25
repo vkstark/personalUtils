@@ -149,3 +149,29 @@ class TestValidateChecksEverything:
 
         assert result.returncode == 1
         assert "Invalid" in result.stderr
+
+
+class TestInlineComments:
+    def test_comment_is_not_part_of_the_value(self, temp_dir):
+        env = temp_dir / ".env"
+        env.write_text("PORT=5432 # default\nNAME=\"a # b\" # note\nSINGLE='x'\t# note\n"
+                       "EMPTY= # fill me in\nCOLOR=#fff\nWORD=a#b\nSPACED=two words # note\n")
+
+        assert parse(env) == {"PORT": "5432", "NAME": "a # b", "SINGLE": "x", "EMPTY": "",
+                              "COLOR": "#fff", "WORD": "a#b", "SPACED": "two words"}
+
+    def test_validate_sees_real_values(self, temp_dir):
+        (temp_dir / ".env").write_text("PORT=5432 # default\nAPI_KEY= # fill me in\n")
+
+        assert run(temp_dir, "validate", ".env", "--pattern", "PORT:^[0-9]+$").returncode == 0
+        result = run(temp_dir, "validate", ".env", "--required", "API_KEY")
+        assert result.returncode == 1
+        assert "Empty value for required variable: API_KEY" in result.stdout
+
+    def test_merge_keeps_inline_comments(self, temp_dir):
+        (temp_dir / "a").write_text("EMPTY= # fill me in\nPORT=1 # default\n")
+        (temp_dir / "b").write_text("PORT=2 # dev\n")
+
+        assert run(temp_dir, "merge", "a", "b", "-o", "out").returncode == 0
+        assert (temp_dir / "out").read_text() == "EMPTY= # fill me in\nPORT=2 # dev\n"
+        assert parse(temp_dir / "out") == {"EMPTY": "", "PORT": "2"}
