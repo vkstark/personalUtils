@@ -178,7 +178,21 @@ class PythonAnalyzer:
         except Exception:
             return "<unparseable>"
 
-    def _analyze_function_body(self, node: ast.AST, source: str) -> Tuple[int, List[str], List[str], List[str], List[str]]:
+    @staticmethod
+    def _source_segment(node: ast.AST, source_lines: List[str]) -> str:
+        """Source text of a node. ast.get_source_segment re-splits the whole file on
+        every call, which is quadratic in files with many prints/logs."""
+        first, last = node.lineno - 1, node.end_lineno - 1
+        # AST column offsets count UTF-8 bytes, not characters
+        if first == last:
+            return source_lines[first].encode('utf-8')[node.col_offset:node.end_col_offset].decode('utf-8')
+        return '\n'.join(
+            [source_lines[first].encode('utf-8')[node.col_offset:].decode('utf-8')]
+            + source_lines[first + 1:last]
+            + [source_lines[last].encode('utf-8')[:node.end_col_offset].decode('utf-8')]
+        )
+
+    def _analyze_function_body(self, node: ast.AST, source_lines: List[str]) -> Tuple[int, List[str], List[str], List[str], List[str]]:
         """Single-pass traversal to calculate complexity, calls, prints, logs, and handled errors"""
         complexity = 1
         calls = []
@@ -208,14 +222,14 @@ class PythonAnalyzer:
                     calls.append(func_id)
                     if func_id == 'print':
                         try:
-                            segment = ast.get_source_segment(source, child)
+                            segment = self._source_segment(child, source_lines)
                             if segment:
                                 prints.append(segment)
                         except (TypeError, ValueError):
                             prints.append("print(...)")
                     elif func_id in ('log', 'logger', 'logging'):
                         try:
-                            segment = ast.get_source_segment(source, child)
+                            segment = self._source_segment(child, source_lines)
                             if segment:
                                 logs.append(segment)
                         except (TypeError, ValueError):
@@ -233,7 +247,7 @@ class PythonAnalyzer:
 
                     if attr_name in ('debug', 'info', 'warning', 'error', 'critical'):
                         try:
-                            segment = ast.get_source_segment(source, child)
+                            segment = self._source_segment(child, source_lines)
                             if segment:
                                 logs.append(segment)
                         except (TypeError, ValueError):
@@ -289,7 +303,7 @@ class PythonAnalyzer:
         except Exception:
             return None
     
-    def _analyze_function(self, node: Union[ast.FunctionDef, ast.AsyncFunctionDef], source: str) -> FunctionInfo:
+    def _analyze_function(self, node: Union[ast.FunctionDef, ast.AsyncFunctionDef], source_lines: List[str]) -> FunctionInfo:
         """Analyze a function definition"""
         # Extract parameters
         parameters = []
@@ -360,7 +374,7 @@ class PythonAnalyzer:
             docstring = node.body[0].value.value
         
         # Single-pass traversal to collect all AST metadata
-        comp, calls, prs, lgs, errs = self._analyze_function_body(node, source)
+        comp, calls, prs, lgs, errs = self._analyze_function_body(node, source_lines)
         
         complexity = comp if self.include_complexity else 0
         calls_made = calls if self.include_calls else []
@@ -370,7 +384,6 @@ class PythonAnalyzer:
         # Extract function definition if needed
         definition = None
         if self.include_function_definitions:
-            source_lines = source.split('\n')
             definition = self._get_function_definition(node, source_lines)
         
         return FunctionInfo(
@@ -393,7 +406,7 @@ class PythonAnalyzer:
             end_line=node.end_lineno if hasattr(node, 'end_lineno') else None
         )
     
-    def _analyze_class(self, node: ast.ClassDef, source: str) -> ClassInfo:
+    def _analyze_class(self, node: ast.ClassDef, source_lines: List[str]) -> ClassInfo:
         """Analyze a class definition"""
         # Extract base classes
         bases = []
@@ -419,7 +432,7 @@ class PythonAnalyzer:
         
         for item in node.body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                method_info = self._analyze_function(item, source)
+                method_info = self._analyze_function(item, source_lines)
                 methods.append(method_info)
                 
                 if method_info.is_property:
@@ -481,7 +494,8 @@ class PythonAnalyzer:
                 syntax_errors=[f"Read error: {str(e)}"]
             )
         
-        lines_of_code = len([line for line in source.split('\n') if line.strip() and not line.strip().startswith('#')])
+        source_lines = source.split('\n')
+        lines_of_code = len([line for line in source_lines if line.strip() and not line.strip().startswith('#')])
         
         try:
             tree = ast.parse(source, filename=filepath)
@@ -550,7 +564,7 @@ class PythonAnalyzer:
                 # Check if this function is not inside a class
                 if node not in class_methods:
                     try:
-                        func_info = self._analyze_function(node, source)
+                        func_info = self._analyze_function(node, source_lines)
                         functions.append(func_info)
                     except Exception as e:
                         # Skip problematic functions but continue analysis
@@ -558,7 +572,7 @@ class PythonAnalyzer:
             
             elif isinstance(node, ast.ClassDef):
                 try:
-                    class_info = self._analyze_class(node, source)
+                    class_info = self._analyze_class(node, source_lines)
                     classes.append(class_info)
                 except Exception as e:
                     # Skip problematic classes but continue analysis
