@@ -20,13 +20,19 @@ from collections import defaultdict, Counter
 
 # Neutralize config-driven code execution when running git against a repo we
 # don't control: core.fsmonitor and core.hooksPath can point at arbitrary
-# commands that git runs automatically (e.g. on index refresh). Passing these
-# with -c overrides whatever the target repo's .git/config sets.
+# commands that git runs automatically (e.g. on index refresh), and
+# log.showSignature makes `git log` run whatever gpg.program names. Passing
+# these with -c overrides whatever the target repo's .git/config sets.
 _GIT_HARDENING = [
     "-c", "core.fsmonitor=",
     "-c", "core.hooksPath=/dev/null",
     "-c", "core.pager=cat",
+    "-c", "log.showSignature=false",
 ]
+
+# In a partial clone git fetches missing objects on demand, through commands the
+# repo's config chooses (core.sshCommand, credential.helper).
+_GIT_ENV = {"GIT_NO_LAZY_FETCH": "1"}
 
 # Color codes for terminal output
 class Colors:
@@ -120,7 +126,7 @@ class GitStats:
                 cwd=self.repo_path,
                 capture_output=True,
                 text=True,
-                env={**os.environ, 'LC_ALL': 'C'}  # the message is matched below
+                env={**os.environ, **_GIT_ENV, 'LC_ALL': 'C'}  # the message is matched below
             )
         except FileNotFoundError:
             self._git_error = "git executable not found in PATH"
@@ -138,7 +144,8 @@ class GitStats:
             ['git'] + _GIT_HARDENING + args,
             cwd=self.repo_path,
             capture_output=True,
-            text=True
+            text=True,
+            env={**os.environ, **_GIT_ENV}
         )
         if result.returncode != 0:
             raise RuntimeError(f"git {args[0]} failed: {result.stderr.strip()}")
