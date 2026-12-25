@@ -13,7 +13,7 @@ import argparse
 import re
 import json
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Pattern, Tuple
 from collections import defaultdict
 from datetime import datetime
 
@@ -46,6 +46,55 @@ class Colors:
     BG_RED = '\033[41m'
     BG_YELLOW = '\033[43m'
     BG_BLUE = '\033[44m'
+
+# String literals, matched so that comment markers inside them are ignored. A quote
+# that isn't closed on its line (apostrophe in prose, regex literal) matches nothing.
+_DOUBLE = r'"[^"\\]*(?:\\.[^"\\]*)*"'
+_SINGLE = r"'[^'\\]*(?:\\.[^'\\]*)*'"
+_BACKTICK = r'`[^`\\]*(?:\\.[^`\\]*)*`'
+
+def _comment_syntax(strings: List[str], line: Optional[str],
+                    blocks: Dict[str, str]) -> Tuple[Pattern, Dict[str, str]]:
+    """Build (regex finding the next string or comment start, block opener -> closer)"""
+    parts = []
+    if blocks:
+        parts.append(f"(?P<block>{'|'.join(re.escape(opener) for opener in blocks)})")
+    if line:
+        parts.append(f"(?P<line>{line})")
+    return re.compile('|'.join(parts + strings)), blocks
+
+_C_BLOCK = {'/*': '*/'}
+_HTML_BLOCK = {'<!--': '-->'}
+_C_STYLE = _comment_syntax([_DOUBLE, _SINGLE], '//', _C_BLOCK)
+_JS_STYLE = _comment_syntax([_DOUBLE, _SINGLE, _BACKTICK], '//', _C_BLOCK)
+# Docstrings are scanned like comments
+_PYTHON_STYLE = _comment_syntax([_DOUBLE, _SINGLE], '#', {'"""': '"""', "'''": "'''"})
+# '#' only starts a comment at the start of a word ($#, ${x#y}, page.html#top don't)
+_SHELL_STYLE = _comment_syntax([_DOUBLE, r"(?<![\w\\])'[^']*'"], r'(?<![^\s;&|()])#', {})
+# '//' after ':' is a URL
+_SCSS_STYLE = _comment_syntax([_DOUBLE, _SINGLE], '(?<!:)//', _C_BLOCK)
+
+# Extension -> comment syntax. Files with any other extension have no known comment
+# syntax (or, like .md and .txt, are all prose), so every line of them is searched.
+COMMENT_SYNTAX = {
+    '.py': _PYTHON_STYLE, '.toml': _PYTHON_STYLE,
+    '.js': _JS_STYLE, '.jsx': _JS_STYLE, '.ts': _JS_STYLE, '.tsx': _JS_STYLE, '.go': _JS_STYLE,
+    '.java': _C_STYLE, '.c': _C_STYLE, '.cpp': _C_STYLE, '.h': _C_STYLE, '.hpp': _C_STYLE,
+    '.json': _C_STYLE,
+    # A lone ' starts a lifetime in Rust, so only character literals are strings
+    '.rs': _comment_syntax([_DOUBLE, r"'(?:\\.[^']*|[^'\\])'"], '//', _C_BLOCK),
+    '.php': _comment_syntax([_DOUBLE, _SINGLE], '(?<!:)//|#', {**_C_BLOCK, **_HTML_BLOCK}),
+    '.rb': (re.compile(rf'(?P<block>^=begin\b)|(?P<line>#)|{_DOUBLE}|{_SINGLE}'),
+            {'=begin': '=end'}),
+    '.sh': _SHELL_STYLE, '.bash': _SHELL_STYLE, '.zsh': _SHELL_STYLE,
+    '.yaml': _SHELL_STYLE, '.yml': _SHELL_STYLE,
+    '.css': _comment_syntax([_DOUBLE, _SINGLE], None, _C_BLOCK),
+    '.scss': _SCSS_STYLE, '.sass': _SCSS_STYLE, '.less': _SCSS_STYLE,
+    # Text is full of apostrophes, so only attribute values count as strings
+    '.html': _comment_syntax([r'=\s*"[^"]*"', r"=\s*'[^']*'"], '(?<!:)//',
+                             {**_HTML_BLOCK, **_C_BLOCK}),
+    '.xml': _comment_syntax([], None, _HTML_BLOCK),
+}
 
 class TodoItem:
     """Represents a single TODO/FIXME/etc comment"""
@@ -153,6 +202,36 @@ class TodoExtractor:
         ext = os.path.splitext(filepath)[1]
         return ext in self.extensions
 
+    @staticmethod
+    def _comment_parts(line: str, syntax: Tuple[Pattern, Dict[str, str]],
+                       closer: Optional[str]) -> Tuple[List[str], Optional[str]]:
+        """Return the comment text in a line and the closer of a block comment left open
+
+        closer is the one returned for the previous line (None outside a block comment).
+        """
+        token_pattern, blocks = syntax
+        parts = []
+        pos = 0
+        while True:
+            if closer:
+                end = line.find(closer, pos)
+                if end < 0:
+                    parts.append(line[pos:])
+                    return parts, closer
+                parts.append(line[pos:end])
+                pos = end + len(closer)
+                closer = None
+
+            token = token_pattern.search(line, pos)
+            if not token:
+                return parts, None
+            pos = token.end()
+            if token.lastgroup == 'line':
+                parts.append(line[pos:])
+                return parts, None
+            if token.lastgroup == 'block':
+                closer = blocks[token.group()]
+
     def _extract_todos_from_line(self, line: str, line_num: int, filepath: str) -> List[TodoItem]:
         """Extract TODO items from a single line"""
         todos = []
@@ -189,12 +268,18 @@ class TodoExtractor:
     def scan_file(self, filepath: str) -> List[TodoItem]:
         """Scan a single file for TODO comments"""
         todos = []
+        syntax = COMMENT_SYNTAX.get(os.path.splitext(filepath)[1].lower())
+        closer = None
 
         try:
             with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
                 for line_num, line in enumerate(f, 1):
-                    extracted = self._extract_todos_from_line(line, line_num, filepath)
-                    todos.extend(extracted)
+                    if syntax:
+                        parts, closer = self._comment_parts(line, syntax, closer)
+                    else:
+                        parts = [line]
+                    for part in parts:
+                        todos.extend(self._extract_todos_from_line(part, line_num, filepath))
 
             self.stats['files_scanned'] += 1
 
