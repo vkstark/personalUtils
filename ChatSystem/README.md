@@ -121,7 +121,7 @@ print(agent.get_reasoning_trace())
 | `/context` | Show context window usage |
 | `/clear` | Clear conversation history |
 | `/export [file]` | Export conversation to file; asks before overwriting (see [Exporting](#exporting-a-conversation)) |
-| `/model` | View current model |
+| `/model [name]` | Show the model in use, or switch the active agent to another one |
 | `/exit` | Exit the chat |
 
 Text pasted over several lines is sent as one message: paste it, then press Enter.

@@ -344,3 +344,37 @@ class TestLogFile:
         out = capsys.readouterr().out
         assert "continuing without a log file" in out
         assert "Usage Statistics" in out
+
+
+class TestModelCommand:
+    """/model tells the truth and can change it."""
+
+    CONFIG = {"agents": {"task_executor": {"model": "o3-mini"}}}
+
+    def test_reports_the_model_that_answers(self, env, type_in):
+        cli = env.build(self.CONFIG, model_name="gpt-4o")
+        type_in("hi", "/model")
+
+        cli.run()
+
+        assert env.openai.requests[-1]["model"] == "o3-mini"
+        assert "Powered by: o3-mini" in output(cli)
+        assert "Current model: o3-mini" in output(cli)
+
+    def test_changes_the_model_for_answers_and_planning(self, env, type_in):
+        cli = env.build(self.CONFIG, model_name="gpt-4o")
+        type_in("/model gpt-4.1-mini", "hi", "first list the files and then count them")
+
+        cli.run()
+
+        assert len(env.openai.requests) > 2  # the second message was planned
+        assert {r["model"] for r in env.openai.requests} == {"gpt-4.1-mini"}
+
+    def test_unknown_model_changes_nothing(self, env, type_in):
+        cli = env.build(self.CONFIG)
+        type_in("/model gpt-typo", "hi")
+
+        cli.run()
+
+        assert "Unknown model: gpt-typo" in output(cli)
+        assert env.openai.requests[-1]["model"] == "o3-mini"
