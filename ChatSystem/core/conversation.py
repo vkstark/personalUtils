@@ -5,14 +5,18 @@ Conversation Manager - Handle message history and context
 
 import os
 import json
+import stat
 import tempfile
 import tiktoken
+import weakref
 import contextlib
 import collections
 from typing import DefaultDict, List, Dict, Any, Optional, Literal, Tuple, TYPE_CHECKING
 from datetime import datetime, timezone
 from pathlib import Path
 from pydantic import BaseModel, Field, TypeAdapter
+
+from . import sessions
 
 if TYPE_CHECKING:
     from ChatSystem.core.chat_engine import ChatEngine
@@ -170,7 +174,12 @@ class ConversationManager:
             history after each message.
         history_file (Path): The file path for storing the conversation history.
         encoding: The tiktoken encoding instance for the specified model.
+        diverted_session (Optional[str]): Name of the session this conversation
+            moved to because another process took over its history file.
     """
+
+    # Every live manager in this process, see _record_own_write
+    _instances: "weakref.WeakSet[ConversationManager]" = weakref.WeakSet()
 
     def __init__(
         self,
@@ -208,6 +217,9 @@ class ConversationManager:
         self._role_counts: DefaultDict[str, int] = collections.defaultdict(int)
         self._batch_save_count = 0
         self._needs_save = False
+        # Identity of the history file as this manager last read or wrote it
+        self._disk_signature: Optional[Tuple[int, int, int]] = None
+        self.diverted_session: Optional[str] = None
         self._cached_openai_messages: Optional[List[Dict[str, Any]]] = None
         self._cached_openai_messages_no_system: Optional[List[Dict[str, Any]]] = None
         self._cached_dumped_messages: Optional[List[Dict[str, Any]]] = None
@@ -225,6 +237,7 @@ class ConversationManager:
             self.history_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         except Exception as e:
             print(f"Warning: Could not create history directory: {e}")
+        self._instances.add(self)
 
         # Initialize tokenizer
         self.encoding = _load_encoding(model)
@@ -563,6 +576,8 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
         self._needs_save = False
 
         try:
+            self._divert_if_changed_elsewhere()
+
             # Ensure dumped messages cache is populated
             if self._cached_dumped_messages is None:
                 self._cached_dumped_messages = [
@@ -590,6 +605,7 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp_path, self.history_file)
+                self._record_own_write()
             except Exception:
                 # Leave the live file untouched; clean up the temp file.
                 try:
@@ -600,6 +616,64 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
 
         except Exception as e:
             print(f"Warning: Could not save history: {e}")
+
+    @staticmethod
+    def _file_signature(info: os.stat_result) -> Tuple[int, int, int]:
+        """Identify one version of a file; every save replaces it, changing all three."""
+        return (info.st_ino, info.st_size, info.st_mtime_ns)
+
+    def _divert_if_changed_elsewhere(self):
+        """
+        Continue in a new session if another process wrote the history file.
+
+        Each save rewrites the whole file, so with the same conversation open in
+        two terminals every save would erase the other one's messages. Costs one
+        `stat` per save.
+        """
+        try:
+            info = os.stat(self.history_file)
+        except FileNotFoundError:
+            return
+        if not stat.S_ISREG(info.st_mode) or self._file_signature(info) == self._disk_signature:
+            return
+
+        # Always a session, whatever file this was, so /session can reopen it
+        diverted = sessions.unused_session_path(self.history_file.stem)
+        diverted.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        print(
+            f"Warning: {self.history_file} was changed by another ChatSystem; "
+            f"this conversation continues as session '{diverted.stem}' ({diverted})"
+        )
+        self.history_file = diverted
+        self.diverted_session = diverted.stem
+        self._disk_signature = None
+
+    def settle_history_file(self):
+        """
+        Move to a new session now if another process has taken the history file.
+
+        For callers about to reopen the file: what is on disk may no longer be
+        this conversation, even though nothing has been saved since.
+        """
+        before = self.history_file
+        self._divert_if_changed_elsewhere()
+        if self.history_file != before:
+            self._save_history()
+
+    def _record_own_write(self):
+        """
+        Note the version just saved, for every manager in this process.
+
+        Rebuilding an engine (/agent, /session) puts a second manager on the same
+        file. One that was up to date with the version this save replaced must not
+        mistake the save for another terminal's.
+        """
+        replaced = self._disk_signature
+        written = self._file_signature(os.stat(self.history_file))
+        for manager in list(ConversationManager._instances):
+            if manager.history_file == self.history_file and manager._disk_signature == replaced:
+                manager._disk_signature = written
+        self._disk_signature = written
 
     def _load_history(self):
         """
@@ -612,6 +686,7 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
         """
         try:
             with open(self.history_file, "r", encoding="utf-8") as f:
+                self._disk_signature = self._file_signature(os.fstat(f.fileno()))
                 history_data = json.load(f)
 
             raw_messages = history_data.get("messages", [])
