@@ -186,3 +186,46 @@ class TestAnyCharacterInHistoryIsParsed:
         report = run(repo, "--files", "10").stdout
 
         assert "1. vu\u00e9/a.txt\n   Changes: 1\n   Lines: +1 / -0" in report
+
+
+class TestSubdirectory:
+    def test_reports_the_same_as_from_the_root(self, repo):
+        commit(repo, {"README": "1\n", "sub/README": "1\n", "sub/main.py": "1\n2\n"})
+        commit(repo, {"README": "1\n2\n3\n"})
+
+        from_sub = run(repo / "sub", "--files", "10")
+
+        assert field(from_sub, "Total Files") == "3"
+        assert "1. README\n   Changes: 2\n   Lines: +3 / -0" in from_sub.stdout
+        assert "sub/main.py" in from_sub.stdout
+        from_root = run(repo, "--files", "10").stdout
+        assert from_sub.stdout.split("Total Commits")[1] == from_root.split("Total Commits")[1]
+
+    @pytest.mark.parametrize("where", [".", "sub"])
+    @pytest.mark.parametrize("worktree", ["another repository", "a plain directory", "this repository"])
+    def test_configured_worktree_does_not_redirect_the_analysis(self, repo, tmp_path, where, worktree):
+        """core.worktree comes from the analyzed repository; it is also how dotfiles setups work"""
+        commit(repo, {"top.txt": "1\n", "sub/mine.txt": "1\n"}, "own commit")
+        other = tmp_path / "other"
+        other.mkdir()
+        if worktree == "another repository":
+            git(other, "init", "-q")
+            commit(other, {"secret.txt": "1\n"}, "secret plan")
+        git(repo, "config", "core.worktree", str(repo if worktree == "this repository" else other))
+
+        result = run(repo / where, "--recent", "30", "--files", "10")
+
+        assert result.returncode == 0, result.stderr
+        assert field(result, "Repository") == str((repo / where).resolve())
+        assert field(result, "Total Files") == "2"
+        assert "own commit" in result.stdout and "sub/mine.txt" in result.stdout
+        assert "secret" not in result.stdout
+
+    def test_relative_diff_setting_does_not_hide_files(self, repo):
+        commit(repo, {"top.txt": "1\n", "sub/mine.txt": "1\n"})
+        git(repo, "config", "diff.relative", "true")
+
+        result = run(repo / "sub", "--files", "10")
+
+        assert field(result, "Lines Added") == "+2"
+        assert ". top.txt" in result.stdout and ". sub/mine.txt" in result.stdout

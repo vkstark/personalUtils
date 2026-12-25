@@ -48,6 +48,8 @@ ln -s $(pwd)/git_stats.py ~/bin/gitstats
 ./git_stats.py /path/to/repo
 ```
 
+Started in a subdirectory, GitStats reports on the whole repository, like `git log`.
+
 ### Detailed Reports
 
 **Contributors Report:**
