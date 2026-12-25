@@ -198,3 +198,44 @@ class TestFailedScanIsNotSuccess:
         result = ToolExecutor(utils_dir=str(tmp_path)).execute("compare_files", {"file1": "a", "file2": "b"})
         assert result.status == ToolStatus.ERROR
         assert "a_module_that_is_missing" in result.error_message
+
+
+class TestModelSeesWhatTheToolPrinted:
+    """to_legacy_dict() is what reaches the model; it must not drop output."""
+
+    def test_body_of_a_failed_request(self, tmp_path):
+        # Same shape as APITester on an HTTP error: report on stdout, exit 1
+        stub_tool(tmp_path, "APITester/api_tester.py", """
+            import sys
+            print('Status: 422 | Time: 0.1s')
+            print('{"detail": "email is required"}')
+            sys.exit(1)
+        """)
+        executor = ToolExecutor(utils_dir=str(tmp_path), allowed_url_hosts=["api.example"])
+        seen = executor.execute("test_api_endpoint", {"url": "https://api.example/users"}).to_legacy_dict()
+        assert seen["success"] is False
+        assert "422" in seen["output"]
+        assert "email is required" in seen["output"]
+
+    def test_partial_output_of_a_timed_out_tool(self, tmp_path):
+        stub_tool(tmp_path, "TodoExtractor/todo_extractor.py", """
+            import time
+            print("Scanning: src")
+            time.sleep(60)
+        """)
+        result = ToolExecutor(utils_dir=str(tmp_path), timeout=2).execute("extract_todos", {"path": "src"})
+        assert result.status == ToolStatus.TIMEOUT
+        assert "Scanning: src" in result.to_legacy_dict()["output"]
+
+    def test_warnings_of_a_successful_tool(self, tmp_path):
+        # What TodoExtractor does when it can read only some of the files
+        stub_tool(tmp_path, "TodoExtractor/todo_extractor.py", """
+            import sys
+            print("Warning: Could not read src/b.py: Permission denied", file=sys.stderr)
+            print("Total Items: 1")
+            sys.exit(1)
+        """)
+        seen = ToolExecutor(utils_dir=str(tmp_path)).execute("extract_todos", {"path": "src"}).to_legacy_dict()
+        assert seen["success"] is True
+        assert "Total Items: 1" in seen["result"]
+        assert "Could not read src/b.py" in seen["warnings"]
