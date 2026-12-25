@@ -25,7 +25,7 @@ class _ScriptedClient:
     """Answers each API request with the next scripted reply.
 
     A reply is the assistant text, a list of (tool name, arguments) pairs the
-    model wants to call, or an exception to raise.
+    model wants to call, an exception to raise, or a (text, finish_reason) tuple.
     """
 
     def __init__(self, replies):
@@ -38,6 +38,9 @@ class _ScriptedClient:
         reply = self._replies.pop(0)
         if isinstance(reply, BaseException):
             raise reply
+        finish_reason = "stop"
+        if isinstance(reply, tuple):
+            reply, finish_reason = reply
         content, tool_calls = reply, None
         if isinstance(reply, list):
             content = None
@@ -50,7 +53,8 @@ class _ScriptedClient:
                 for i, (name, arguments) in enumerate(reply)
             ]
         message = SimpleNamespace(content=content, tool_calls=tool_calls)
-        return SimpleNamespace(usage=None, choices=[SimpleNamespace(message=message)])
+        choice = SimpleNamespace(message=message, finish_reason=finish_reason)
+        return SimpleNamespace(usage=None, choices=[choice])
 
     def prompts(self):
         """The latest user message of every request, in order."""
@@ -197,3 +201,48 @@ class TestToolRetryWithinAStep:
         # Same round: not a retry. Two failures, one success: one is unresolved.
         assert self._run_step(["typo.json", "a.json"])[2] == ["failed", "pending"]
         assert self._run_step(["typo.json", "typo.json"], ["a.json"])[2] == ["failed", "pending"]
+
+
+class TestStepsWithoutAnAnswer:
+    def test_step_stopped_by_the_tool_call_limit_fails(self):
+        look = [("look", {})]
+        engine = _engine(
+            [_plan(_step(1, "Look around", tool="look")), look, look],
+            tools={"look": lambda arguments: _result(stdout="more")},
+            max_tool_call_depth=1,
+        )
+        output, executor = _run(engine)
+        step = executor.planner.plans[-1].steps[0]
+        assert step.status == "failed"
+        assert step.error_message == "Maximum tool call depth (1) exceeded."
+        assert "completed successfully" not in output
+
+    def test_empty_response_fails_the_step(self):
+        output, executor = _run(_engine([_plan(_step(1, "Think"), _step(2, "Use it")), ""]))
+        assert [s.status for s in executor.planner.plans[-1].steps] == ["failed", "pending"]
+        assert "empty response" in output
+        assert "completed successfully" not in output
+
+    @pytest.mark.parametrize("reply, reason", [
+        ((None, "length"), "No reply: the model used all"),
+        (("Half of the ans", "length"), "Reply cut off at the"),
+        (("Some of it", "content_filter"), "Reply stopped by the API's content filter."),
+    ])
+    @pytest.mark.parametrize("tool_first", [False, True])
+    def test_reply_cut_short_by_the_api_fails_the_step(self, reply, reason, tool_first):
+        rounds = [[("look", {})]] if tool_first else []
+        output, executor = _run(_engine(
+            [_plan(_step(1, "Think"), _step(2, "Use it")), *rounds, reply],
+            tools={"look": lambda arguments: _result(stdout="seen")},
+        ))
+        steps = executor.planner.plans[-1].steps
+        assert [s.status for s in steps] == ["failed", "pending"]
+        assert steps[0].error_message.startswith(reason)
+        assert "completed successfully" not in output
+        # What did arrive is still shown.
+        assert (reply[0] or "") in output
+
+    def test_answer_that_quotes_such_a_notice_is_a_normal_answer(self):
+        answer = "[Reply cut off at the 5-token limit.] is printed when MAX_TOKENS is too low."
+        output, _ = _run(_engine([_plan(_step(1, "Explain the notice")), answer]))
+        assert "completed successfully" in output

@@ -324,7 +324,8 @@ When executing tasks:
         visible from its returned text. We therefore inspect the ``tool``-role
         messages the engine appended during this turn and mark the step
         ``failed`` (not ``done``) when a tool actually ran and errored. Without
-        this, a step is marked complete even though its tool blew up.
+        this, a step is marked complete even though its tool blew up. A turn that
+        ended without an answer (see ``_detect_turn_failure``) fails the step too.
 
         Args:
             plan: The TaskPlan containing this step
@@ -360,8 +361,13 @@ When executing tasks:
             result = "".join(response_parts)
 
             new_messages = [m for m in convo.messages if id(m) not in prior_ids]
+            tools_ran = any(m.role == "tool" for m in new_messages)
+            turn_error, partial_answer = self._detect_turn_failure(result, tools_ran)
             unresolved, retried, corrected = self._sort_tool_failures(new_messages)
-            if corrected and not unresolved and not self._confirm_step_done(step, corrected):
+            if (
+                corrected and not unresolved and not turn_error
+                and not self._confirm_step_done(step, corrected)
+            ):
                 unresolved = corrected
             tool_error = unresolved[0].error if unresolved else None
 
@@ -373,6 +379,16 @@ When executing tasks:
                 self.reasoner.add_observation(
                     f"Step {step.step_number} tool failed: {tool_error}"
                 )
+            elif turn_error:
+                self.planner.update_step_status(
+                    plan, step.step_number, "failed", error_message=turn_error
+                )
+                result_lines.append(f"   ✗ {turn_error}")
+                if partial_answer:
+                    result_lines.extend(["", partial_answer, ""])
+                self.reasoner.add_observation(
+                    f"Step {step.step_number} failed: {turn_error}"
+                )
             else:
                 self.planner.update_step_status(
                     plan, step.step_number, "done", result=result
@@ -380,7 +396,7 @@ When executing tasks:
                 # This string is all the caller gets back, so the answer must be
                 # whole. Multi-line answers get their own block: a list, table or
                 # code fence glued to the check mark would not render as Markdown.
-                answer = result.strip()
+                answer = result.strip() or "(tools ran; the model added no comment)"
                 if "\n" in answer:
                     result_lines.extend(["   ✓ Done", "", answer, ""])
                 else:
@@ -417,6 +433,36 @@ When executing tasks:
         except ValueError:
             return {}
         return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _detect_turn_failure(result: str, tools_ran: bool) -> Tuple[Optional[str], str]:
+        """
+        Detect a turn that ended without a complete answer.
+
+        The chat engine reports its own aborts, and replies the API cut short,
+        as plain text at the end of the response.
+
+        Args:
+            result: The full response text of the turn.
+            tools_ran: Whether any tool ran; an action without a comment is fine.
+
+        Returns:
+            The reason (None if the turn is usable) and the text before it.
+        """
+        # The fixed messages of ChatEngine._handle_tool_calls and _ending_notice.
+        aborted = re.search(
+            r"(?:^|\n)(?:Error: (Maximum tool call depth \(\d+\) exceeded\."
+            r"|Tool executor not configured)"
+            r"|\[(No reply: the model used all \d+ tokens [^\n]*"
+            r"|Reply cut off at the \d+-token limit[^\n]*"
+            r"|Reply stopped by the API's content filter\.)\])\s*$",
+            result,
+        )
+        if aborted:
+            return aborted.group(1) or aborted.group(2), result[:aborted.start()].strip()
+        if not result.strip() and not tools_ran:
+            return "The model returned an empty response", ""
+        return None, result
 
     @classmethod
     def _sort_tool_failures(
