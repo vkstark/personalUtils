@@ -68,7 +68,10 @@ class GitStats:
         self.verbose = verbose
 
         # Verify it's a git repository
+        self._git_error = ''
         if not self._is_git_repo():
+            if self._git_error:
+                raise ValueError(f"Cannot read repository {self.repo_path}: {self._git_error}")
             raise ValueError(f"Not a git repository: {self.repo_path}")
 
         # Statistics data
@@ -104,34 +107,42 @@ class GitStats:
         return f"{color}{text}{Colors.RESET}"
 
     def _is_git_repo(self) -> bool:
-        """Check if directory is a git repository"""
+        """Check if directory is a git repository.
+
+        When git fails for any other reason, the cause is left in _git_error.
+        """
+        if not self.repo_path.is_dir():
+            self._git_error = "no such directory"
+            return False
         try:
             result = subprocess.run(
                 ['git'] + _GIT_HARDENING + ['rev-parse', '--git-dir'],
                 cwd=self.repo_path,
                 capture_output=True,
-                text=True
+                text=True,
+                env={**os.environ, 'LC_ALL': 'C'}  # the message is matched below
             )
-            return result.returncode == 0
-        except Exception:
+        except FileNotFoundError:
+            self._git_error = "git executable not found in PATH"
             return False
+        except OSError as e:
+            self._git_error = str(e)
+            return False
+        if result.returncode != 0 and 'not a git repository' not in result.stderr:
+            self._git_error = result.stderr.strip()
+        return result.returncode == 0
 
     def _run_git_command(self, args: List[str]) -> str:
-        """Run a git command and return output"""
-        try:
-            result = subprocess.run(
-                ['git'] + _GIT_HARDENING + args,
-                cwd=self.repo_path,
-                capture_output=True,
-                text=True,
-                check=True
-            )
-            return result.stdout.strip()
-        except subprocess.CalledProcessError as e:
-            if self.verbose:
-                print(f"Git command failed: {' '.join(args)}", file=sys.stderr)
-                print(f"Error: {e.stderr}", file=sys.stderr)
-            return ""
+        """Run a git command and return its output; raise RuntimeError if it fails"""
+        result = subprocess.run(
+            ['git'] + _GIT_HARDENING + args,
+            cwd=self.repo_path,
+            capture_output=True,
+            text=True
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"git {args[0]} failed: {result.stderr.strip()}")
+        return result.stdout.strip()
 
     def _resolve_rename_path(self, path: str) -> str:
         """Resolve git rename path syntax (e.g. '{old => new}/file') to its current name."""

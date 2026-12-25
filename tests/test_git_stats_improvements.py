@@ -1,0 +1,103 @@
+"""
+Regression tests for GitStats, run through its command line against throwaway repositories.
+"""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).parent.parent / "tools" / "GitStats" / "git_stats.py"
+
+# Independent of the developer's own git configuration, timezone and GIT_* variables
+ENV = {
+    **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "Ann",
+    "GIT_AUTHOR_EMAIL": "ann@example.com",
+    "GIT_COMMITTER_NAME": "Ann",
+    "GIT_COMMITTER_EMAIL": "ann@example.com",
+    "PYTHONIOENCODING": "utf-8",
+    "TZ": "UTC",
+}
+
+
+def git(repo, *args, stdin=None, env=None):
+    result = subprocess.run(
+        ["git", *args], cwd=repo, input=stdin, env={**ENV, **(env or {})},
+        check=True, capture_output=True,
+    )
+    return result.stdout.decode().strip()
+
+
+def commit(repo, files, message="change", **kwargs):
+    """Write files (path -> text) and commit them."""
+    for name, text in files.items():
+        path = Path(repo) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", message, **kwargs)
+
+
+def raw_commit(repo, author=b"Ann", extra_headers=b""):
+    """Commit the index with a hand-written commit object, for headers `git commit` would refuse."""
+    who = author + b" <ann@example.com> 1700000000 +0000"
+    body = (b"tree " + git(repo, "write-tree").encode() + b"\nauthor " + who
+            + b"\ncommitter " + who + b"\n" + extra_headers + b"\nraw commit\n")
+    sha = git(repo, "hash-object", "-t", "commit", "-w", "--stdin", stdin=body)
+    git(repo, "update-ref", "HEAD", sha)
+
+
+def object_file(repo, revision):
+    sha = git(repo, "rev-parse", revision)
+    return Path(repo) / ".git" / "objects" / sha[:2] / sha[2:]
+
+
+def run(repo, *args, env=None):
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), str(repo), "--no-color", *args],
+        capture_output=True, encoding="utf-8", env={**ENV, **(env or {})},
+    )
+
+
+def field(result, label):
+    """Value of a `Label: value` line of the summary."""
+    values = [line.split(":", 1)[1].strip() for line in result.stdout.splitlines()
+              if line.strip().startswith(label + ":")]
+    assert values, f"no {label!r} in output: {result.stdout!r} {result.stderr!r}"
+    return values[0]
+
+
+@pytest.fixture
+def repo(tmp_path):
+    path = tmp_path / "repo"
+    path.mkdir()
+    git(path, "init", "-q")
+    return path
+
+
+class TestGitFailuresAreReported:
+    def test_unreadable_history_is_an_error_not_zeros(self, repo):
+        commit(repo, {"a.txt": "1\n"})
+        commit(repo, {"a.txt": "2\n"})
+        object_file(repo, "HEAD~1").unlink()
+
+        result = run(repo)
+
+        assert result.returncode == 1
+        assert "git log failed" in result.stderr
+        assert "Total Commits: 0" not in result.stdout
+
+    def test_missing_git_is_not_reported_as_missing_repository(self, repo, tmp_path):
+        commit(repo, {"a.txt": "1\n"})
+        no_git = tmp_path / "bin"
+        no_git.mkdir()
+
+        result = run(repo, env={"PATH": str(no_git)})
+
+        assert result.returncode == 1
+        assert "git executable not found" in result.stderr
+        assert "Not a git repository" not in result.stderr
