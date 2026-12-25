@@ -620,7 +620,9 @@ Examples:
         # Prepare tags dict
         tags_dict = None
         if args.tags:
-            tags_dict = {tag.upper(): 1 for tag in args.tags}
+            tags_dict = {
+                tag.upper(): TodoExtractor.DEFAULT_TAGS.get(tag.upper(), 1) for tag in args.tags
+            }
 
         # Create extractor
         extractor = TodoExtractor(
