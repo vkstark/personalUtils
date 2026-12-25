@@ -457,5 +457,21 @@ class TestSummarizeByTokens:
         _assert_state_consistent(conv)
 
 
+class TestBlankSummary:
+    @pytest.mark.parametrize("reply", [
+        "", "  \n", "[No reply: the model used all 4096 tokens before answering.]",
+    ], ids=["empty", "whitespace", "notice"])
+    def test_messages_are_not_replaced_by_nothing(self, make_engine, tmp_path, reply):
+        path = tmp_path / "hist.json"
+        conv = _conv(auto_save=True, history_file=str(path))
+        _fill(conv)
+        before = list(conv.messages)
+        engine, _ = make_engine(conv, reply)
+
+        assert conv.summarize_conversation(chat_engine=engine) is None
+        assert conv.messages == before
+        assert len(_saved(path)) == 20
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

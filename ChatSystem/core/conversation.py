@@ -4,6 +4,7 @@ Conversation Manager - Handle message history and context
 """
 
 import os
+import re
 import json
 import stat
 import tempfile
@@ -960,6 +961,10 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
         if chat_engine:
             # Use LLM to create intelligent summary
             summary_text = self._llm_summarize(chat_engine, messages_to_summarize)
+            if re.fullmatch(r"\s*(\[[^\]]*\]\s*)?", summary_text):
+                # Blank, or only a bracketed notice such as "[No reply: ...]":
+                # never trade real messages for that.
+                return None
         else:
             # Create structural summary without LLM
             summary_text = self._structural_summarize(messages_to_summarize)
