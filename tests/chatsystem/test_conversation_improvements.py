@@ -420,5 +420,42 @@ class TestSummaryRequestIsolation:
         assert "first summary" in requests[1]["messages"][0]["content"]
 
 
+class TestSummarizeByTokens:
+    """One big tool result must not pin the context window at full."""
+
+    @staticmethod
+    def _add_tool_turn(conv, result_words, final=True):
+        conv.add_message(role="user", content="diff them")
+        conv.add_message(role="assistant", tool_calls=_tool_calls("big", "small"))
+        conv.add_message(role="tool", content="line " * result_words, tool_call_id="big")
+        conv.add_message(role="tool", content="ok", tool_call_id="small")
+        if final:
+            conv.add_message(role="assistant", content="They differ a lot.")
+
+    def test_recent_huge_tool_result_is_compressed(self):
+        conv = _conv(max_tokens=10000)
+        _fill(conv, turns=20, words=5)
+        self._add_tool_turn(conv, result_words=20000)
+        assert conv.count_tokens() > conv.max_tokens
+
+        assert conv.maybe_auto_summarize() is True
+
+        assert conv.count_tokens() < 0.2 * conv.max_tokens
+        assert conv.messages[-1].content == "They differ a lot."
+        # The small result must go with its call; alone the API would reject it
+        assert not any(m.role == "tool" for m in conv.messages)
+        _assert_state_consistent(conv)
+
+    def test_short_overfull_conversation_can_be_recovered(self):
+        """The tool result alone overflows the window, so no reply ever came."""
+        conv = _conv(max_tokens=10000)
+        self._add_tool_turn(conv, result_words=20000, final=False)
+
+        assert conv.summarize_conversation() is not None
+
+        assert conv.count_tokens() < conv.max_tokens
+        _assert_state_consistent(conv)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
