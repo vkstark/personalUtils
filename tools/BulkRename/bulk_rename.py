@@ -458,7 +458,7 @@ Examples:
   %(prog)s sequential -t "photo_{n}" *.jpg
 
   # Add prefix
-  %(prog)s prefix -p "backup_" *.txt
+  %(prog)s prefix --prefix "backup_" *.txt
 
   # Change extension
   %(prog)s extension -e ".txt" *.text
@@ -515,7 +515,9 @@ Examples:
     # Version
     parser.add_argument('--version', action='version', version='%(prog)s 1.0.0')
 
-    args = parser.parse_args()
+    # Intermixed: plain parse_args() can't handle "mode OPTIONS files", the documented
+    # order, before Python 3.13, because it settles both positionals at the mode
+    args = parser.parse_intermixed_args()
 
     # Handle history operations
     renamer = BulkRename(
