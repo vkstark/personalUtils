@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from ..core.config import Settings, get_settings
 from ..core.chat_engine import ChatEngine
+from ..core.conversation import ConversationManager
 from ..core import sessions
 from ..tools.tool_registry import ToolRegistry
 from agents.agent_manager import AgentManager, AgentType
@@ -375,9 +376,16 @@ Type your message or try these commands:
         except Exception as e:
             self.console.print(f"[red]Error during summarization:[/red] {escape(str(e))}")
 
-    def _build_engine(self, history_file: Optional[str]) -> ChatEngine:
-        """Build a ChatEngine on the given history file, tools registered."""
-        engine = ChatEngine(settings=self.settings, history_file=history_file)
+    def _build_engine(
+        self, history_file: Optional[str], conversation: Optional[ConversationManager] = None
+    ) -> ChatEngine:
+        """Build a ChatEngine on the given history file, tools registered.
+
+        Pass `conversation` to keep using an existing one instead.
+        """
+        engine = ChatEngine(
+            settings=self.settings, conversation=conversation, history_file=history_file
+        )
         engine.register_tools(
             self.tool_registry.get_tools(), self.tool_registry.get_tool_executor()
         )
@@ -536,8 +544,13 @@ Type your message or try these commands:
         try:
             # Create a fresh chat engine (and its config-wired conversation) for
             # the new agent to avoid persona mixing. Stays on the active
-            # session's history file.
-            new_chat_engine = self._build_engine(self._session_history)
+            # session's history file. Without auto-save there is no file to
+            # reload from, so the live conversation is handed over instead
+            # (set_current_agent evicts the old persona from it).
+            new_chat_engine = self._build_engine(
+                self._session_history,
+                conversation=None if self.conversation.auto_save else self.conversation,
+            )
             new_conversation = new_chat_engine.conversation
 
             # Set new agent
