@@ -93,6 +93,17 @@ class PersonaAgent:
                 for content in others:
                     conversation.ensure_system_message(content)
 
+    @contextmanager
+    def _without_tools(self) -> Iterator[None]:
+        """Offers the model no tools for the length of a request."""
+        engine = self.chat_engine
+        tools = engine.tools
+        engine.tools = []
+        try:
+            yield
+        finally:
+            engine.tools = tools
+
     def _ask(self, prompt: str, task_type: str) -> str:
         """
         Sends one prompt to the LLM as this agent and returns its answer.
