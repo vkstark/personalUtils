@@ -12,6 +12,8 @@ import sys
 import argparse
 import re
 import json
+import shutil
+import signal
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Tuple, Optional, Union
 from datetime import datetime
@@ -66,6 +68,105 @@ class RenameStep(NamedTuple):
     origin: Path
     parks: bool = False  # dst is a temporary name, a later step finishes the rename
 
+class HoldSignals:
+    """Hold back Ctrl+C, SIGTERM and SIGHUP (closed terminal) inside a with block.
+
+    A signal that arrives between a rename and its history entry, or while the
+    history is written, would make the rename impossible to undo. The block checks
+    `received` to stop early; the signal takes its normal effect when it ends.
+    """
+
+    def __init__(self):
+        self.received = None
+        self._previous = {}
+
+    def _note(self, signum, frame):
+        self.received = self.received or signum
+
+    def __enter__(self):
+        for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+            signum = getattr(signal, name, None)
+            if signum is None:
+                continue  # not on this platform
+            previous = signal.getsignal(signum)
+            if previous in (None, signal.SIG_IGN):
+                continue  # e.g. SIGHUP under nohup
+            try:
+                signal.signal(signum, self._note)
+            except ValueError:
+                break  # not the main thread, which is the only one signals interrupt
+            self._previous[signum] = previous
+        return self
+
+    def __exit__(self, *exc_info):
+        for signum, previous in self._previous.items():
+            signal.signal(signum, previous)
+        if self.received:
+            signal.raise_signal(self.received)
+
+class Progress:
+    """State of each step of an operation, also readable after the process was killed.
+
+    A step is marked IN_DOUBT right before its rename and settled right after it. The
+    file holds one byte per step and has its full size from the start, so recording
+    works even when the disk fills up in the meantime.
+    """
+
+    ORIGINAL, RENAMED, IN_DOUBT = b'orx'
+
+    def __init__(self, count: int, state: int):
+        self.states = bytearray([state] * count)
+        self.path: Optional[str] = None
+        self._file = None
+
+    def create_file(self, prefix: str):
+        """Keep the states in a new file from now on"""
+        i = 0
+        while self._file is None:
+            path = f"{prefix}.{os.getpid()}-{i}.progress"
+            try:
+                self._file = open(path, 'xb', buffering=0)
+                self.path = path
+            except FileExistsError:
+                i += 1
+        self._file.write(self.states)
+
+    def set(self, i: int, state: int):
+        try:
+            if self._file:
+                self._file.seek(i)
+                self._file.write(bytes([state]))
+        except OSError:
+            # Without the mark the step must not start. A step that is done stays in
+            # doubt on disk, which is resolved by looking at its two names.
+            if state == self.IN_DOUBT:
+                raise
+        self.states[i] = state
+
+    def delete_file(self):
+        """Drop the file, once the history says the same"""
+        if self._file:
+            self._file.close()
+            self._file = None
+            remove_file(self.path)
+
+    @classmethod
+    def still_renamed(cls, operations: List[dict], states: bytes) -> List[dict]:
+        """Pick the steps that are carried out and not reverted"""
+        # In doubt means at most one rename: it did not happen if only the old name
+        # exists. Anything unclear counts as renamed, so that undo looks into it.
+        return [op for op, state in zip(operations, states)
+                if state == cls.RENAMED or state == cls.IN_DOUBT and not (
+                    os.path.lexists(op['old']) and not os.path.lexists(op['new']))]
+
+def remove_file(path: Optional[str]):
+    """Remove a file of our own, if it is there"""
+    try:
+        if path:
+            os.remove(path)
+    except OSError:
+        pass
+
 class BulkRename:
     """Batch file renaming utility"""
 
@@ -112,6 +213,39 @@ class BulkRename:
         if not self.colors:
             return text
         return f"{color}{text}{Colors.RESET}"
+
+    def _say(self, text: str, error: bool = False):
+        """Print, but never raise.
+
+        While files are being renamed or reverted, a closed terminal or pipe, a full
+        disk behind a redirection or an unprintable filename must not stop the work.
+        """
+        stream = sys.stderr if error else sys.stdout
+        try:
+            print(text, file=stream)
+        except UnicodeEncodeError:
+            encoding = getattr(stream, 'encoding', None) or 'ascii'
+            self._say(text.encode(encoding, 'backslashreplace').decode(encoding), error)
+        except (OSError, ValueError):
+            self._drop_output(stream)
+
+    def _flush(self):
+        """Write out what was printed, so a closed pipe can't fail the exit"""
+        try:
+            if sys.stdout is not None:
+                sys.stdout.flush()
+        except (OSError, ValueError):
+            self._drop_output(sys.stdout)
+
+    @staticmethod
+    def _drop_output(stream):
+        """Send the rest of a stream that can't be written to the null device"""
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, stream.fileno())
+            os.close(null)
+        except (OSError, ValueError, AttributeError):
+            pass
 
     def _get_files(self, path: str, pattern: Optional[str] = None) -> List[Path]:
         """Get list of files to rename"""
@@ -261,7 +395,7 @@ class BulkRename:
         """Count and print a file that can't be renamed"""
         self.stats['errors'] += 1
         status = self._colorize("✗", Colors.BRIGHT_RED)
-        print(f"{status} {filepath.name} - {self._colorize(error, Colors.RED)}")
+        self._say(f"{status} {filepath.name} - {self._colorize(error, Colors.RED)}")
 
     def _is_occupied(self, src: Path, dst: Path) -> bool:
         """True if renaming src to dst would overwrite something else"""
@@ -342,20 +476,9 @@ class BulkRename:
             i += 1
         return path.parent / f".bulk_rename_{os.getpid()}_{i}.tmp"
 
-    def _run_step(self, step: RenameStep) -> Tuple[bool, str]:
-        """Perform one step and record it for undo"""
-        if self.dry_run:
-            return True, ""
-
-        # Check again: the directory may have changed since the plan was made
-        if self._is_occupied(step.src, step.dst):
-            return False, f"Target already exists: {step.dst.name}"
-
-        try:
-            step.src.rename(step.dst)
-        except Exception as e:
-            return False, str(e)
-
+    @staticmethod
+    def _operation_for(step: RenameStep) -> dict:
+        """Describe a step for the history"""
         # Absolute: --undo may be run from another directory
         operation = {
             'old': os.path.abspath(step.src),
@@ -366,15 +489,39 @@ class BulkRename:
             operation['parks'] = True
         elif step.src != step.origin:
             operation['origin'] = os.path.abspath(step.origin)
-        self.current_operation.append(operation)
-        return True, ""
+        return operation
 
-    def _unpark(self, step: RenameStep):
-        """Give a parked file its original name back after its last step failed"""
-        if os.path.lexists(step.src) and not os.path.lexists(step.origin):
-            step.src.rename(step.origin)
-            parked = os.path.abspath(step.src)
-            self.current_operation = [op for op in self.current_operation if op['new'] != parked]
+    def _move(self, src: Path, dst: Path, progress: Progress, i: int, result: int) -> Optional[str]:
+        """Rename src to dst as step i, unless dst is taken. Returns the error, if any."""
+        if self._is_occupied(src, dst):
+            return f"Target already exists: {dst.name}"
+        before = progress.states[i]
+        try:
+            progress.set(i, Progress.IN_DOUBT)
+            src.rename(dst)
+        except Exception as e:
+            progress.set(i, before)
+            return str(e)
+        progress.set(i, result)
+        return None
+
+    def _roll_back_swap(self, steps: List[RenameStep], last: int, progress: Progress) -> List[Path]:
+        """Put back the files of a name swap whose last step failed.
+
+        Otherwise the parked file would keep its temporary name. Returns the files
+        that had been renamed already and have their original name again.
+        """
+        put_back: List[Path] = []
+        for i in range(last - 1, -1, -1):
+            step = steps[i]
+            if progress.states[i] == Progress.RENAMED:
+                if self._move(step.dst, step.src, progress, i, Progress.ORIGINAL):
+                    break  # still recorded, so --undo can try again
+                if not step.parks:
+                    put_back.append(step.origin)
+            if step.parks:
+                break
+        return put_back
 
     def rename(self, path: Union[str, List[str]], mode: RenameMode,
                pattern: Optional[str] = None, **kwargs) -> int:
@@ -427,35 +574,61 @@ class BulkRename:
                 return 0
 
         # Perform renames
-        print(f"\n{self._colorize('Renaming files...', Colors.BRIGHT_CYAN + Colors.BOLD)}")
+        self._say(f"\n{self._colorize('Renaming files...', Colors.BRIGHT_CYAN + Colors.BOLD)}")
 
         steps, conflicts = self._plan_steps(rename_plan)
         for old_path, error in conflicts:
             self._report_error(old_path, error)
 
-        for step in steps:
-            success, error = self._run_step(step)
-            old_path, new_name = step.origin, step.dst.name
+        operations = [self._operation_for(step) for step in steps]
+        progress = Progress(len(steps), Progress.ORIGINAL)
+        record = bool(steps) and self.backup and not self.dry_run
 
-            if success and step.parks:
-                continue
-            if success:
-                self.stats['renamed'] += 1
-                status = self._colorize("✓", Colors.BRIGHT_GREEN)
-                if self.verbose or self.dry_run:
-                    print(f"{status} {old_path.name} → {self._colorize(new_name, Colors.GREEN)}")
-            else:
-                if step.src != step.origin:
-                    self._unpark(step)
-                if not step.parks:
-                    self._report_error(old_path, error)
-
-        # Save history
-        if not self.dry_run and self.backup and self.current_operation:
-            self._save_history()
+        with HoldSignals() as hold:
+            # Saved up front, in case the process is killed or the disk fills up
+            save_error = self._save_history(operations, progress, finished=False) if record else None
+            try:
+                parked = park_failed = False
+                for i, step in enumerate(steps):
+                    # Never stop with a file left under its temporary name
+                    if hold.received and not parked:
+                        break
+                    error = None
+                    if not self.dry_run:
+                        error = self._move(step.src, step.dst, progress, i, Progress.RENAMED)
+                    if step.parks:
+                        parked = not error
+                        if error:
+                            # The rest of the swap can't work now, its last step included
+                            park_failed = True
+                            self._report_error(step.origin, error)
+                        continue
+                    if step.src != step.origin:
+                        parked = False
+                        if park_failed:
+                            park_failed = False
+                            continue
+                    if not error:
+                        self.stats['renamed'] += 1
+                        status = self._colorize("✓", Colors.BRIGHT_GREEN)
+                        if self.verbose or self.dry_run:
+                            self._say(f"{status} {step.origin.name} → {self._colorize(step.dst.name, Colors.GREEN)}")
+                        continue
+                    self._report_error(step.origin, error)
+                    if step.src != step.origin:
+                        for path in self._roll_back_swap(steps, i, progress):
+                            self.stats['renamed'] -= 1
+                            self._report_error(path, "Renamed back, the swap could not be completed")
+            finally:
+                # Whatever happened, what was renamed must stay undoable
+                self.current_operation = Progress.still_renamed(operations, progress.states)
+                if record and self._save_history(self.current_operation, progress, finished=True) and save_error:
+                    self._say(f"Warning: Could not save history, --undo won't revert this operation: "
+                              f"{save_error}", error=True)
 
         # Show statistics
         self._show_statistics()
+        self._flush()
 
         return self.stats['renamed']
 
@@ -483,38 +656,96 @@ class BulkRename:
 
     def _show_statistics(self):
         """Show operation statistics"""
-        print(f"\n{self._colorize('Statistics:', Colors.BRIGHT_CYAN + Colors.BOLD)}")
-        print(f"  Total files: {self.stats['total_files']}")
-        print(f"  {self._colorize('Renamed:', Colors.GREEN)} {self.stats['renamed']}")
+        self._say(f"\n{self._colorize('Statistics:', Colors.BRIGHT_CYAN + Colors.BOLD)}")
+        self._say(f"  Total files: {self.stats['total_files']}")
+        self._say(f"  {self._colorize('Renamed:', Colors.GREEN)} {self.stats['renamed']}")
         if self.stats['errors'] > 0:
-            print(f"  {self._colorize('Errors:', Colors.RED)} {self.stats['errors']}")
+            self._say(f"  {self._colorize('Errors:', Colors.RED)} {self.stats['errors']}")
 
-    def _save_history(self):
-        """Save rename history for undo"""
+    def _save_history(self, operations: List[dict], progress: Progress,
+                      finished: bool) -> Optional[Exception]:
+        """Save rename history for undo. Returns the error if that failed.
+
+        Until the operation is finished, its entry refers to the progress file.
+        """
         try:
             history = []
             if self.history_file.exists():
-                with open(self.history_file, 'r') as f:
-                    history = json.load(f)
+                try:
+                    with open(self.history_file, 'r') as f:
+                        history = json.load(f)
+                    if not isinstance(history, list):
+                        raise ValueError("not a list of operations")
+                except ValueError as e:
+                    # Set it aside instead of giving up, or no rename would ever be
+                    # recorded again
+                    history = []
+                    damaged = f"{self.history_file}.damaged"
+                    os.replace(self.history_file, damaged)
+                    self._say(f"Warning: history file was damaged ({e}); moved to {damaged}, "
+                              "starting a new one", error=True)
+
+            if not finished:
+                progress.create_file(os.path.realpath(self.history_file))
+            elif progress.path:
+                history = [entry for entry in history if entry.get('progress') != progress.path]
 
             # Add current operation
-            history.append({
-                'timestamp': datetime.now().isoformat(),
-                'operations': self.current_operation
-            })
+            if operations:
+                entry = {'timestamp': datetime.now().isoformat(), 'operations': operations}
+                if not finished:
+                    entry['progress'] = progress.path
+                history.append(entry)
 
             # Keep only last 50 operations
-            history = history[-50:]
+            self._write_history(history[-50:])
+            for entry in history[:-50]:
+                remove_file(entry.get('progress'))
 
-            with open(self.history_file, 'w') as f:
-                json.dump(history, f, indent=2)
-
-            if self.verbose:
-                print(f"\n{self._colorize('History saved', Colors.DIM)} (use --undo to revert)")
+            if finished:
+                progress.delete_file()
+            if self.verbose and finished:
+                self._say(f"\n{self._colorize('History saved', Colors.DIM)} (use --undo to revert)")
+            return None
 
         except Exception as e:
-            if self.verbose:
-                print(f"Warning: Could not save history: {e}")
+            if not finished:
+                progress.delete_file()
+            return e
+
+    def _write_history(self, history: List[dict]):
+        """Replace the history file in one step, so a crash can't leave half a file"""
+        target = os.path.realpath(self.history_file)
+        temp_file = f"{target}.{os.getpid()}.tmp"
+        try:
+            with open(temp_file, 'w') as f:
+                json.dump(history, f, indent=2)
+            if os.path.exists(target):
+                try:
+                    shutil.copymode(target, temp_file)
+                except OSError:
+                    pass  # not worth losing the history for
+            os.replace(temp_file, target)
+        except BaseException:
+            if os.path.exists(temp_file):
+                os.remove(temp_file)
+            raise
+
+    @staticmethod
+    def _operations_of(entry: dict) -> List[dict]:
+        """Get the steps of a history entry that are carried out"""
+        operations = entry['operations']
+        if not entry.get('progress'):
+            return operations
+        # The process that made or reverted these renames was killed
+        try:
+            with open(entry['progress'], 'rb') as f:
+                states = f.read()
+        except OSError:
+            states = b''
+        if len(states) != len(operations):
+            return operations
+        return Progress.still_renamed(operations, states)
 
     @staticmethod
     def _count_files(operations: List[dict]) -> int:
@@ -522,25 +753,29 @@ class BulkRename:
         return sum(1 for op in operations if 'origin' not in op)
 
     @staticmethod
-    def _exists_after(path: Path, moves: List[Tuple[Path, Path]]) -> bool:
-        """Would path exist once moves, a list of (from, to), had been carried out?"""
+    def _locate(path: Path, moves: List[Tuple[Path, Path]]) -> Optional[Path]:
+        """Find what would be at path once moves, a list of (from, to), had been made.
+
+        Returns where it is now, or None if nothing would be there.
+        """
         # Trace the path back to where it is now, newest move first
         for src, dst in reversed(moves):
             if path == dst or dst in path.parents:
                 path = src / path.relative_to(dst)
             elif path == src or src in path.parents:
-                return False
-        return os.path.lexists(path)
+                return None
+        return path if os.path.lexists(path) else None
 
     def undo_last(self) -> bool:
         """Undo the last rename operation. Returns True if every file was reverted.
 
         Files that can't be reverted because something else now has the original
-        name are left alone and stay in the history, so --undo can be repeated.
+        name are left alone and stay in the history, so --undo can be repeated. The
+        same goes for files not reached yet when the undo is interrupted.
         In dry-run mode the outcome is only reported.
         """
         if not self.history_file.exists():
-            print(self._colorize("No history found", Colors.YELLOW))
+            self._say(self._colorize("No history found", Colors.YELLOW))
             return False
 
         try:
@@ -548,77 +783,127 @@ class BulkRename:
                 history = json.load(f)
 
             if not history:
-                print(self._colorize("No operations to undo", Colors.YELLOW))
+                self._say(self._colorize("No operations to undo", Colors.YELLOW))
                 return False
 
-            # Get last operation
-            last_op = history.pop()
-            operations = last_op['operations']
+            operations = self._operations_of(history[-1])
+            if len(operations) < len(history[-1]['operations']):
+                self._say("The operation was interrupted, only some of its files are renamed")
+            self._say(f"{self._colorize('Undoing operation from', Colors.BRIGHT_CYAN)} {history[-1]['timestamp']}")
+            self._say(f"Reverting {self._count_files(operations)} file(s)...")
 
-            print(f"{self._colorize('Undoing operation from', Colors.BRIGHT_CYAN)} {last_op['timestamp']}")
-            print(f"Reverting {self._count_files(operations)} file(s)...")
-
-            success_count = 0
-            missing_count = 0
-            blocked = []
-            parked_names: Dict[str, str] = {}
-            previewed: List[Tuple[Path, Path]] = []  # stays empty in a real run
-            done = "Would revert" if self.dry_run else "Reverted"
-            for op in reversed(operations):
-                old_path = Path(op['old'])
-                new_path = Path(op['new'])
-
-                if self._exists_after(new_path, previewed):
-                    # Not on disk yet but exists after the previewed moves: taken as well
-                    if self._exists_after(old_path, previewed) and (
-                            self._is_occupied(new_path, old_path) or not os.path.lexists(old_path)):
-                        blocked.append(op)
-                        print(f"{self._colorize('✗', Colors.RED)} Not reverting {new_path.name}: "
-                              f"{old_path} already exists")
-                        continue
-                    try:
-                        if self.dry_run:
-                            previewed.append((new_path, old_path))
-                        else:
-                            new_path.rename(old_path)
-                        if 'origin' in op:
-                            # Now parked; the step that parked it finishes the job
-                            parked_names[op['old']] = new_path.name
-                            continue
-                        success_count += 1
-                        new_name = parked_names.get(op['new'], new_path.name)
-                        print(f"{self._colorize('✓', Colors.GREEN)} {done}: {new_name} → {old_path.name}")
-                    except Exception as e:
-                        blocked.append(op)
-                        print(f"{self._colorize('✗', Colors.RED)} Error reverting {new_path.name}: {e}")
-                elif blocked:
-                    # Probably inside a directory, or behind a file, that is blocked
-                    blocked.append(op)
-                    print(f"{self._colorize('✗', Colors.RED)} Not reverting {new_path.name}: not found yet")
-                else:
-                    missing_count += 1
-                    print(f"{self._colorize('⚠', Colors.YELLOW)} File not found: {new_path}")
-
-            if self.dry_run:
-                print(f"\n{self._colorize('DRY RUN MODE - No changes were made', Colors.BRIGHT_YELLOW)}")
-                return not blocked and not missing_count
-
-            if blocked:
-                history.append({'timestamp': last_op['timestamp'], 'operations': blocked[::-1]})
-
-            # Update history
-            with open(self.history_file, 'w') as f:
-                json.dump(history, f, indent=2)
-
-            print(f"\n{self._colorize(f'Successfully reverted {success_count} file(s)', Colors.GREEN)}")
-            if blocked:
-                print(self._colorize(f"{len(blocked)} file(s) not reverted; resolve the problem "
-                                     "and run --undo again", Colors.YELLOW))
-            return not blocked and not missing_count
+            with HoldSignals() as hold:
+                return self._revert(history, operations, hold)
 
         except Exception as e:
-            print(f"{self._colorize('Error:', Colors.RED)} {e}")
+            self._say(f"{self._colorize('Error:', Colors.RED)} {e}")
             return False
+        finally:
+            self._flush()
+
+    def _revert(self, history: List[dict], operations: List[dict], hold: HoldSignals) -> bool:
+        """Revert the operations of the last history entry and update the history file"""
+        entry = history[-1]
+        progress = Progress(len(operations), Progress.RENAMED)
+        if not self.dry_run:
+            # Files are only touched if progress can be recorded: repeating a finished
+            # step later could give swapped files each other's names
+            try:
+                progress.create_file(os.path.realpath(self.history_file))
+                history[-1] = {**entry, 'operations': operations, 'progress': progress.path}
+                self._write_history(history)
+            except Exception as e:
+                progress.delete_file()
+                self._say(f"Error: could not update the history, nothing was reverted: {e}", error=True)
+                return False
+            remove_file(entry.get('progress'))
+
+        parked_names: Dict[str, str] = {}
+        swap: List[int] = []  # reverted steps of a swap that has a file parked
+        blocked: set = set()  # both paths of every step that can't be reverted
+        previewed: List[Tuple[Path, Path]] = []  # stays empty in a real run
+        reverted = gone = 0
+        interrupted = history_saved = False
+        done = "Would revert" if self.dry_run else "Reverted"
+
+        try:
+            for i in reversed(range(len(operations))):
+                # Never stop with a file left under its temporary name
+                if hold.received and not swap:
+                    interrupted = True
+                    break
+
+                op = operations[i]
+                old_path, new_path = Path(op['old']), Path(op['new'])
+                new_name = parked_names.get(op['new'], new_path.name)
+                at_old = self._locate(old_path, previewed)
+                error = None
+
+                if blocked.intersection((new_path, *new_path.parents)):
+                    # Whatever has this path now is not what was renamed
+                    error = "it depends on a file that was not reverted"
+                elif self._locate(new_path, previewed) is None:
+                    gone += 1
+                    progress.set(i, Progress.ORIGINAL)  # nothing left to revert
+                    self._say(f"{self._colorize('⚠', Colors.YELLOW)} File not found: {new_path}")
+                    continue
+                # at_old differs from old_path if it is only taken after the previewed moves
+                elif at_old is not None and (at_old != old_path or self._is_occupied(new_path, old_path)):
+                    error = f"{old_path} already exists"
+                elif self.dry_run:
+                    previewed.append((new_path, old_path))
+                else:
+                    error = self._move(new_path, old_path, progress, i, Progress.ORIGINAL)
+
+                if error:
+                    blocked.update((old_path, new_path))
+                    self._say(f"{self._colorize('✗', Colors.RED)} Not reverting {new_name}: {error}")
+                    if 'parks' in op:
+                        # Redo the swap rather than leave a file under its temporary name
+                        for j in reversed(swap):
+                            src, dst = Path(operations[j]['old']), Path(operations[j]['new'])
+                            if self._move(src, dst, progress, j, Progress.RENAMED):
+                                break  # stays marked as reverted; --undo can go on from here
+                            blocked.update((src, dst))
+                            if 'origin' not in operations[j]:
+                                reverted -= 1
+                        swap = []
+                    continue
+
+                if 'origin' in op:
+                    # Now parked; the step that parked it finishes the job
+                    parked_names[op['old']] = new_path.name
+                    swap = [i]
+                    continue
+                swap = [] if 'parks' in op else swap + [i] if swap else []
+                reverted += 1
+                self._say(f"{self._colorize('✓', Colors.GREEN)} {done}: {new_name} → {old_path.name}")
+
+        finally:
+            if not self.dry_run:
+                left = Progress.still_renamed(operations, progress.states)
+                history[-1:] = [{'timestamp': entry['timestamp'], 'operations': left}] if left else []
+                try:
+                    self._write_history(history)
+                    history_saved = True
+                    progress.delete_file()
+                except Exception as e:
+                    # The entry still refers to the progress file, which is up to date
+                    self._say(f"Error: could not update the history: {e}. Run --undo again to "
+                              "finish", error=True)
+
+        if self.dry_run:
+            self._say(f"\n{self._colorize('DRY RUN MODE - No changes were made', Colors.BRIGHT_YELLOW)}")
+            return not blocked and not gone
+
+        self._say(f"\n{self._colorize(f'Successfully reverted {reverted} file(s)', Colors.GREEN)}")
+        if interrupted:
+            self._say(self._colorize(f"Interrupted: {self._count_files(left)} file(s) not reverted yet, "
+                                     "run --undo again", Colors.YELLOW))
+        elif left:
+            self._say(self._colorize(f"{self._count_files(left)} file(s) not reverted; resolve the problem "
+                                     "and run --undo again", Colors.YELLOW))
+        return history_saved and not left and not gone
 
     def list_history(self):
         """List rename history"""
@@ -639,12 +924,13 @@ class BulkRename:
 
             for i, op in enumerate(reversed(history), 1):
                 timestamp = op['timestamp']
-                count = self._count_files(op['operations'])
+                operations = self._operations_of(op)
+                count = self._count_files(operations)
                 print(f"{i}. {self._colorize(timestamp, Colors.CYAN)} - {count} file(s)")
 
                 if self.verbose and count > 0:
                     # Show first few operations
-                    shown = [o for o in op['operations'] if not o.get('parks')]
+                    shown = [o for o in operations if not o.get('parks')]
                     for rename_op in shown[:3]:
                         old_name = Path(rename_op.get('origin', rename_op['old'])).name
                         new_name = Path(rename_op['new']).name
@@ -742,7 +1028,11 @@ Examples:
     )
 
     if args.undo:
-        sys.exit(0 if renamer.undo_last() else 1)
+        try:
+            sys.exit(0 if renamer.undo_last() else 1)
+        except KeyboardInterrupt:
+            print("\n\nOperation cancelled by user", file=sys.stderr)
+            sys.exit(130)
 
     if args.history:
         renamer.list_history()
