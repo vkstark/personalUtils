@@ -3,6 +3,7 @@
 Example: Using tools (utilities) via chat
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from ChatSystem.core.config import get_settings
 from ChatSystem.core.chat_engine import ChatEngine
+from ChatSystem.core.conversation import ConversationManager
 from ChatSystem.tools.tool_registry import ToolRegistry
 
 
@@ -20,11 +22,18 @@ def main():
 
     # Initialize components
     settings = get_settings()
-    chat_engine = ChatEngine(settings=settings)
+    # A throwaway conversation: don't load or add to the CLI's saved history
+    conversation = ConversationManager(model=settings.model_name, auto_save=False)
+    chat_engine = ChatEngine(settings=settings, conversation=conversation)
 
     # Initialize and register tools
     enabled_tools = settings.get_enabled_tools()
-    tool_registry = ToolRegistry(enabled_tools=enabled_tools)
+    # As in the CLI, tools may only touch paths under the working directory
+    tool_registry = ToolRegistry(
+        enabled_tools=enabled_tools,
+        timeout=settings.tool_timeout_seconds,
+        sandbox_root=os.getcwd(),
+    )
 
     tools = tool_registry.get_tools()
     executor = tool_registry.get_tool_executor()

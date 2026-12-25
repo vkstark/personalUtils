@@ -9,6 +9,7 @@ replies built from the SDK's own response models.
 
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings
 from ChatSystem.core.conversation import ConversationManager
+from ChatSystem.tools.tool_executor import ToolExecutor
 from ChatSystem.tools.tool_registry import ToolRegistry
 from ChatSystem.tools.tool_result import ToolExecutionResult, ToolStatus
 
@@ -389,3 +391,69 @@ class TestAbnormalReplies:
 
         # A reply that ends normally is passed through untouched
         assert ask(make_engine(reply("fine")), stream=False) == "fine"
+
+
+class ListRootAPI(FakeAPI):
+    """Tries to list the filesystem root once per user turn, then answers."""
+
+    def create(self, **params):
+        self.requests.append(params)
+        if "tools" not in params or params["messages"][-1]["role"] == "tool":
+            answer = reply("ok")
+            return answer if not params.get("stream") else iter([chunk(content="ok")])
+        call = {
+            "index": 0, "id": f"c{len(self.requests)}", "type": "function",
+            "function": {"name": "visualize_directory_tree", "arguments": '{"path": "/"}'},
+        }
+        return iter([chunk(tool_calls=[call])])
+
+
+class TestExamples:
+    @pytest.fixture
+    def run_example(self, tmp_path, monkeypatch):
+        """Runs an example's main() with a fake API and a home that has saved CLI history."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        self.saved = tmp_path / ".chatsystem_history.json"
+        ConversationManager().add_message(role="user", content="my private note")
+        self.before = self.saved.read_bytes()
+
+        def run(name):
+            settings = make_settings(tool_timeout_seconds=7)
+            api = ListRootAPI()
+            example = runpy.run_path(str(REPO / "ChatSystem" / "examples" / f"{name}.py"))
+            main_globals = example["main"].__globals__
+            monkeypatch.setitem(main_globals, "get_settings", lambda: settings)
+            monkeypatch.setattr("ChatSystem.core.chat_engine.OpenAI", lambda **kwargs: api)
+            monkeypatch.setattr(ChatEngine, "_client_cache", {})
+            # A call the sandbox lets through must not really walk the disk
+            monkeypatch.setattr(ToolExecutor, "_execute_utility", lambda *args: ToolExecutionResult(
+                status=ToolStatus.SUCCESS, tool_name="t", duration=0.1, stdout="listed /"
+            ))
+            example["main"]()
+            return api
+
+        return run
+
+    @pytest.mark.parametrize("name", ["basic_chat", "tool_usage", "agentic_workflow"])
+    def test_saved_history_is_neither_sent_nor_changed(self, run_example, name):
+        api = run_example(name)
+        assert api.requests
+        assert "my private note" not in str([r["messages"] for r in api.requests])
+        assert self.saved.read_bytes() == self.before
+
+    @pytest.mark.parametrize("name", ["tool_usage", "agentic_workflow"])
+    def test_tools_are_confined_to_the_working_directory(self, run_example, monkeypatch, name):
+        timeouts = []
+        original = ToolExecutor.__init__
+
+        def spy(executor, *args, **kwargs):
+            original(executor, *args, **kwargs)
+            timeouts.append(executor.timeout)
+
+        monkeypatch.setattr(ToolExecutor, "__init__", spy)
+        api = run_example(name)
+        results = [m["content"] for r in api.requests for m in r["messages"] if m["role"] == "tool"]
+        assert results
+        assert all("outside the allowed root" in content for content in results)
+        assert timeouts == [7]
