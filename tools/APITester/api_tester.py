@@ -17,7 +17,7 @@ import re
 import socket
 import time
 from urllib import request, error, parse
-from typing import Dict, Optional, Any
+from typing import Dict, FrozenSet, Iterable, Optional, Any
 from datetime import datetime
 from pathlib import Path
 
@@ -30,6 +30,8 @@ def _ip_is_blocked(ip_str: str) -> bool:
     """True if the IP is loopback/link-local/private/reserved (SSRF targets).
 
     169.254.169.254 (cloud metadata) is link-local and therefore blocked here.
+    not is_global adds shared address space (100.64.0.0/10): VPN and cloud
+    provider internals, including one provider's metadata service.
     """
     try:
         ip = ipaddress.ip_address(ip_str)
@@ -38,6 +40,7 @@ def _ip_is_blocked(ip_str: str) -> bool:
     return (
         ip.is_loopback or ip.is_link_local or ip.is_private
         or ip.is_reserved or ip.is_multicast or ip.is_unspecified
+        or not ip.is_global
     )
 
 
@@ -89,8 +92,10 @@ class _ValidatingRedirectHandler(request.HTTPRedirectHandler):
 
 
 @contextlib.contextmanager
-def _ssrf_guarded_dns():
+def _ssrf_guarded_dns(allowed_hosts: FrozenSet[str] = frozenset()):
     """Validate every DNS resolution against the private-IP block-list.
+
+    Hosts in allowed_hosts were vouched for by the user and are not checked.
 
     By checking inside getaddrinfo, the address that is validated is the exact
     address the socket then connects to — closing the TOCTOU / DNS-rebinding gap
@@ -100,12 +105,15 @@ def _ssrf_guarded_dns():
 
     def guarded(host, *args, **kwargs):
         infos = real_getaddrinfo(host, *args, **kwargs)
+        if str(host).lower() in allowed_hosts:
+            return infos
         for info in infos:
             ip = info[4][0]
             if _ip_is_blocked(ip):
                 raise SSRFError(
                     f"Refusing to connect to '{host}': resolves to blocked "
-                    f"internal/private address {ip}"
+                    f"internal/private address {ip} "
+                    f"(if you trust it, add: --allow-host {host})"
                 )
         return infos
 
@@ -134,9 +142,12 @@ class Colors:
 class APITester:
     """HTTP API tester"""
 
-    def __init__(self, colors: bool = True, verbose: bool = False):
+    def __init__(self, colors: bool = True, verbose: bool = False,
+                 allowed_hosts: Iterable[str] = ()):
         self.colors = colors and self._supports_color()
         self.verbose = verbose
+        # Hosts that may resolve to a private address, e.g. localhost
+        self.allowed_hosts = frozenset(host.strip('[]').lower() for host in allowed_hosts)
         self.history_file = Path.home() / '.api_tester_history.json'
 
     def _supports_color(self) -> bool:
@@ -190,7 +201,7 @@ class APITester:
         start_time = time.time()
 
         try:
-            with _ssrf_guarded_dns(), request.urlopen(req, timeout=timeout) as response:
+            with _ssrf_guarded_dns(self.allowed_hosts), request.urlopen(req, timeout=timeout) as response:
                 response_time = time.time() - start_time
                 body = response.read().decode('utf-8')
 
@@ -376,6 +387,9 @@ Examples:
   # Show response headers
   %(prog)s GET https://api.example.com/users --show-headers
 
+  # Test an API running on this machine
+  %(prog)s GET http://localhost:8000/api/users --allow-host localhost
+
   # View history
   %(prog)s --history
         """)
@@ -387,6 +401,10 @@ Examples:
     parser.add_argument('-d', '--data', help='Request body (JSON string)')
     parser.add_argument('-H', '--header', action='append', help='Custom headers (can be used multiple times)')
     parser.add_argument('-t', '--timeout', type=int, default=30, help='Timeout in seconds (default: 30)')
+
+    parser.add_argument('--allow-host', action='append', metavar='HOST', default=[],
+                        help='Allow a host on a private or local address, e.g. localhost '
+                             '(can be used multiple times)')
 
     # Display options
     parser.add_argument('--show-headers', action='store_true', help='Show response headers')
@@ -402,7 +420,8 @@ Examples:
 
     args = parser.parse_args()
 
-    tester = APITester(colors=not args.no_color, verbose=args.verbose)
+    tester = APITester(colors=not args.no_color, verbose=args.verbose,
+                       allowed_hosts=args.allow_host)
 
     # Show history
     if args.history:

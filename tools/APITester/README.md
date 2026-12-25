@@ -177,9 +177,15 @@ Recent Requests:
 ### API Development
 ```bash
 # Test your API endpoints
-./api_tester.py GET http://localhost:8000/api/users
-./api_tester.py POST http://localhost:8000/api/users -d '{"name":"Test"}'
+./api_tester.py GET http://localhost:8000/api/users --allow-host localhost
+./api_tester.py POST http://localhost:8000/api/users -d '{"name":"Test"}' --allow-host localhost
 ```
+
+### Local and Private Addresses
+Requests to loopback, private (`10.x`, `192.168.x`, ...), link-local and shared
+(`100.64.0.0/10`) addresses are refused by default, including when a redirect leads there,
+because the tool is also run on behalf of an AI assistant. `--allow-host HOST` lifts this
+for one host, named exactly as in the URL. Repeat it for more hosts.
 
 ### Third-Party APIs
 ```bash
@@ -230,6 +236,7 @@ request options:
   -d, --data           Request body (JSON string)
   -H, --header         Custom header (repeatable)
   -t, --timeout        Timeout in seconds (default: 30)
+  --allow-host HOST    Allow a host on a private or local address (repeatable)
 
 display options:
   --show-headers       Show response headers

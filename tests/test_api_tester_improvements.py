@@ -124,3 +124,30 @@ class TestRedirectCredentials:
     ])
     def test_origin_rules(self, old, new, expected):
         assert api_tester._same_origin(old, new) is expected
+
+
+class TestAllowHost:
+    def test_local_api_reachable_when_allowed(self, start_server, monkeypatch, capsys):
+        url = start_server().url + '/api/users'
+
+        assert _run_cli(monkeypatch, 'GET', url) == 1
+        assert '--allow-host 127.0.0.1' in capsys.readouterr().out
+
+        assert _run_cli(monkeypatch, 'GET', url, '--allow-host', '127.0.0.1') == 0
+        assert 'Status: 200' in capsys.readouterr().out
+
+    def test_only_the_named_host_is_allowed(self, start_server):
+        """An allowed local API must not be able to bounce the request elsewhere"""
+        inner = start_server()
+        api = start_server({
+            '/go': _redirect_to(f'http://localhost:{inner.server_port}/admin')})
+
+        result = APITester(colors=False, allowed_hosts=['127.0.0.1']).request(api.url + '/go')
+
+        assert result['success'] is False
+        assert "'localhost'" in result['error']
+        assert inner.seen == []
+
+    def test_shared_address_space_is_internal(self):
+        assert api_tester._ip_is_blocked('100.100.100.200')
+        assert not api_tester._ip_is_blocked('93.184.216.34')
