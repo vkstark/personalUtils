@@ -259,6 +259,11 @@ done
 - Python 3.6 or higher
 - Repository must have at least one commit
 
+## Exit Codes
+
+- `0` - Statistics were computed (a repository without commits reports zeros)
+- `1` - Error: not a repository, git missing, or git could not read the history
+
 ## Author
 
 Vishal Kumar
