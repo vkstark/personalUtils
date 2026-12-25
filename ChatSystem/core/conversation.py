@@ -584,7 +584,7 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
         Clears the conversation history.
 
         By default, this method keeps the system prompt while removing all other
-        messages.
+        messages, including rolling summaries of the cleared conversation.
 
         Args:
             keep_system (bool, optional): If True, the system prompt is
@@ -592,7 +592,10 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
                 default system prompt is added. Defaults to True.
         """
         if keep_system:
-            self.messages = [m for m in self.messages if m.role == "system"]
+            self.messages = [
+                m for m in self.messages
+                if m.role == "system" and not (m.content or "").startswith(SUMMARY_MESSAGE_PREFIX)
+            ]
         else:
             self.messages = []
             self._add_default_system_prompt()

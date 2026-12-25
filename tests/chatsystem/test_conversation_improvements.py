@@ -506,5 +506,20 @@ class TestSummaryRunsNoTools:
         assert engine.tools is tools  # available again for the next turn
 
 
+class TestClear:
+    def test_summary_of_the_cleared_conversation_goes_too(self, tmp_path):
+        path = tmp_path / "hist.json"
+        conv = _conv(auto_save=True, history_file=str(path), system_prompt="persona")
+        conv.add_message(role="user", content="codename bluebird")
+        _fill(conv)
+        assert conv.summarize_conversation() is not None
+        assert "bluebird" in path.read_text()
+
+        conv.clear_history(keep_system=True)
+
+        assert [m.content for m in conv.messages] == ["persona"]
+        assert "bluebird" not in path.read_text()
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
