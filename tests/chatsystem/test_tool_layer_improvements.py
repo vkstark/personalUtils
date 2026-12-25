@@ -7,12 +7,21 @@ need the network or a deliberate failure, a stub script stands in for it (see
 stub_tool), so the executor's own handling is still exercised for real.
 """
 
+import textwrap
+
 import pytest
 
 from ChatSystem.tools import tool_executor
 from ChatSystem.tools.tool_executor import ToolExecutor
 from ChatSystem.tools.tool_result import ToolStatus
 from tools.TodoExtractor.todo_extractor import TodoExtractor
+
+
+def stub_tool(utils_dir, script, source):
+    """Install `source` as the utility `script` for ToolExecutor(utils_dir=...)."""
+    path = utils_dir / "tools" / script
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(source), encoding="utf-8")
 
 
 @pytest.fixture(autouse=True)
@@ -162,3 +171,30 @@ class TestSandboxRootIsWorkingDirectory:
         result = executor.execute("extract_todos", {"path": "inside.py"})
         assert result.status == ToolStatus.SUCCESS, result.error_message
         assert "inside work" in result.stdout
+
+
+class TestFailedScanIsNotSuccess:
+    """Exit code 1 means 'found some' for extract_todos, but also 'crashed'."""
+
+    def test_missing_path_is_an_error(self, tmp_path):
+        result = ToolExecutor().execute("extract_todos", {"path": str(tmp_path / "srcc")})
+        assert result.status == ToolStatus.ERROR
+        assert "srcc" in result.error_message
+        assert result.to_legacy_dict()["success"] is False
+
+    def test_failure_after_partial_output_is_an_error(self, tmp_path):
+        stub_tool(tmp_path, "TodoExtractor/todo_extractor.py", """
+            import sys
+            print("Scanning: src")
+            print("Error: [Errno 13] Permission denied: 'src'", file=sys.stderr)
+            sys.exit(1)
+        """)
+        result = ToolExecutor(utils_dir=str(tmp_path)).execute("extract_todos", {"path": "src"})
+        assert result.status == ToolStatus.ERROR
+        assert "Permission denied" in result.error_message
+
+    def test_crash_is_an_error(self, tmp_path):
+        stub_tool(tmp_path, "FileDiff/file_diff.py", "import a_module_that_is_missing")
+        result = ToolExecutor(utils_dir=str(tmp_path)).execute("compare_files", {"file1": "a", "file2": "b"})
+        assert result.status == ToolStatus.ERROR
+        assert "a_module_that_is_missing" in result.error_message

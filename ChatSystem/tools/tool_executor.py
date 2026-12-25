@@ -94,6 +94,17 @@ def _child_env() -> Dict[str, str]:
     }
 
 
+def _failed_despite_exit_code(stdout: str, stderr: str) -> bool:
+    """
+    True if a tool for which exit code 1 can also mean success really failed.
+
+    Those tools always print a report when they work. On failure they print
+    nothing to stdout, or end with their top-level "Error: ..." line on stderr.
+    """
+    lines = stderr.strip().splitlines()
+    return not stdout.strip() or (bool(lines) and lines[-1].startswith("Error:"))
+
+
 class ToolExecutor:
     """
     Safely executes utility tools by running them as separate subprocesses.
@@ -169,6 +180,7 @@ class ToolExecutor:
     # Exit codes that mean success, per function. extract_todos exits 1 when
     # TODOs are found and compare_files exits 1 when files differ (deliberate
     # CI conventions) - neither is a failure from the model's perspective.
+    # The same code is also used for real errors: see _failed_despite_exit_code.
     _SUCCESS_EXIT_CODES = {
         "extract_todos": {0, 1},
         "compare_files": {0, 1},
@@ -609,7 +621,10 @@ class ToolExecutor:
 
             # Determine status based on exit code (some tools use non-zero
             # exit codes as successful CI conventions - see _SUCCESS_EXIT_CODES)
-            if result.returncode in self._SUCCESS_EXIT_CODES.get(function_name, {0}):
+            if result.returncode == 0 or (
+                result.returncode in self._SUCCESS_EXIT_CODES.get(function_name, {0})
+                and not _failed_despite_exit_code(stdout, result.stderr or "")
+            ):
                 status = ToolStatus.SUCCESS
                 error_msg = None
                 error_type = None
