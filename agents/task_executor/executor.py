@@ -355,9 +355,14 @@ When executing tasks:
                 self.planner.update_step_status(
                     plan, step.step_number, "done", result=result
                 )
-                result_lines.append(
-                    f"   ✓ {result[:200]}{'...' if len(result) > 200 else ''}"
-                )
+                # This string is all the caller gets back, so the answer must be
+                # whole. Multi-line answers get their own block: a list, table or
+                # code fence glued to the check mark would not render as Markdown.
+                answer = result.strip()
+                if "\n" in answer:
+                    result_lines.extend(["   ✓ Done", "", answer, ""])
+                else:
+                    result_lines.append(f"   ✓ {answer}")
                 self.reasoner.add_observation(f"Step {step.step_number} completed")
                 if step.tool_needed:
                     self.reasoner.add_tool_output(step.tool_needed, result)
