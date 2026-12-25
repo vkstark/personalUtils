@@ -353,7 +353,9 @@ By default excludes:
 - `.next`, `.nuxt`
 - `target`
 
-Add more with `--exclude-dirs`.
+Other directories whose name starts with a dot are skipped too.
+
+Add more names with `--exclude-dirs`; the ones above stay excluded.
 
 ## Tips
 

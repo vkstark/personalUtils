@@ -104,3 +104,14 @@ class TestOnlyCommentsAreSearched:
     ])
     def test_comments_are_still_found_next_to_code(self, tmp_path, name, content, expected):
         assert self.found(tmp_path, name, content) == expected
+
+
+class TestExcludeDirs:
+    """--exclude-dirs adds to the default exclusions, as its help text says."""
+
+    def test_default_exclusions_stay_in_force(self, tmp_path):
+        for directory in ("src", "vendor", "node_modules", "build"):
+            (tmp_path / directory).mkdir()
+            (tmp_path / directory / "a.js").write_text(f"// TODO: in {directory}\n")
+
+        assert [t.text for t in scan(tmp_path, exclude_dirs=["vendor/"])] == ["in src"]

@@ -139,6 +139,12 @@ class TodoExtractor:
         '.yaml', '.yml', '.json', '.toml'
     ]
 
+    # Directory names that are never scanned (a set for O(1) checks)
+    DEFAULT_EXCLUDE_DIRS = {
+        '.git', 'node_modules', '__pycache__', '.venv', 'venv',
+        'dist', 'build', '.next', '.nuxt', 'target'
+    }
+
     def __init__(self,
                  tags: Optional[Dict[str, int]] = None,
                  extensions: Optional[List[str]] = None,
@@ -151,11 +157,10 @@ class TodoExtractor:
         self.tags = tags or self.DEFAULT_TAGS
         # Use set for O(1) extension checks
         self.extensions = set(extensions or self.DEFAULT_EXTENSIONS)
-        # Use set for O(1) exclude_dirs checks
-        self.exclude_dirs = set(exclude_dirs or [
-            '.git', 'node_modules', '__pycache__', '.venv', 'venv',
-            'dist', 'build', '.next', '.nuxt', 'target'
-        ])
+        # Always skip the defaults; normpath turns "vendor/" (shell completion) into "vendor"
+        self.exclude_dirs = self.DEFAULT_EXCLUDE_DIRS | {
+            os.path.normpath(name) for name in exclude_dirs or []
+        }
         self.recursive = recursive
         self.case_sensitive = case_sensitive
         self.colors = colors and self._supports_color()
