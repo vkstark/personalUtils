@@ -172,17 +172,34 @@ class Settings(BaseSettings):
 
         If the `enable_tools` setting is `False`, this returns an empty list.
         Otherwise, it reads the list of enabled tools from the 'tools' section
-        of the YAML config.
+        of the YAML config. Without an `enabled` key every tool is enabled; with
+        the key but nothing under it (all entries commented out), none is.
 
         Returns:
             List[str]: A list of names of the enabled tools.
+
+        Raises:
+            ValueError: If `tools.enabled` is not a list.
         """
         if not self.enable_tools:
             return []
 
         yaml_config = self.load_yaml_config()
-        tools_config = yaml_config.get("tools", {})
-        return tools_config.get("enabled", [])
+        tools_config = yaml_config.get("tools") or {}
+        if "enabled" not in tools_config:
+            from ..tools.tool_adapter import ToolAdapter
+            return list(ToolAdapter.TOOL_DEFINITIONS)
+
+        # Never return None: ToolRegistry takes that to mean "all tools"
+        enabled = tools_config["enabled"]
+        if enabled is None:
+            return []
+        if not isinstance(enabled, list):
+            raise ValueError(
+                f"{self.config_yaml_path}: tools.enabled must be a list of tool names, "
+                f"got {enabled!r}"
+            )
+        return enabled
 
     def get_agent_config(self) -> Dict[str, Any]:
         """
