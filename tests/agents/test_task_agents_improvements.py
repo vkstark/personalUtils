@@ -8,6 +8,7 @@ interact as in production; only the OpenAI client is scripted.
 import json
 from types import SimpleNamespace
 
+import pytest
 from openai.types.chat.chat_completion_message_tool_call import (
     ChatCompletionMessageToolCall,
     Function,
@@ -134,3 +135,65 @@ class TestPlanningCall:
             pass
         assert "tools" not in engine.client.requests[0]
         assert [t["function"]["name"] for t in engine.tools] == ["convert"]
+
+
+class TestToolRetryWithinAStep:
+    @staticmethod
+    def _convert(arguments):
+        if arguments["path"] == "typo.json":
+            return _result(ToolStatus.ERROR, error_message="typo.json: not found")
+        return _result(stdout="converted")
+
+    def _run_step(self, *rounds, replies=()):
+        """Step 1 makes the given rounds of convert() calls; step 2 depends on it."""
+        engine = _engine(
+            [_plan(_step(1, "Convert the files", tool="convert"),
+                   _step(2, "Delete the originals", [1]))]
+            + [[("convert", {"path": path}) for path in paths] for paths in rounds]
+            + ["Converted.", *replies],
+            tools={"convert": self._convert},
+        )
+        output, executor = _run(engine)
+        return engine, output, [s.status for s in executor.planner.plans[-1].steps]
+
+    def test_successful_retry_lets_the_plan_continue(self):
+        engine, output, statuses = self._run_step(
+            ["typo.json"], ["a.json"], replies=["DONE", "Deleted."])
+        assert statuses == ["done", "done"]
+        assert "Deleted." in output
+        # The check itself must not be able to run anything.
+        assert "tools" not in engine.client.requests[4]
+        assert "typo.json: not found" in engine.client.prompts()[4]
+
+    def test_recovered_failure_stays_visible(self):
+        _, output, _ = self._run_step(["typo.json"], ["a.json"], replies=["DONE", "Deleted."])
+        assert "typo.json: not found" in output
+        assert "1 tool call(s) failed" in output
+        assert "completed successfully" not in output
+
+    @pytest.mark.parametrize("verdict", ["INCOMPLETE: typo.json is missing", "Deleted.", ""])
+    def test_success_on_another_file_does_not_hide_a_failure(self, verdict):
+        # Not a corrected call but the next file: the originals must survive.
+        engine, output, statuses = self._run_step(["typo.json"], ["b.json"], replies=[verdict])
+        assert statuses == ["failed", "pending"]
+        assert "Error: typo.json: not found" in output
+        assert "Delete the originals" not in engine.client.prompts()
+
+    def test_repeating_the_same_call_needs_no_check(self):
+        results = [_result(ToolStatus.TIMEOUT, error_message="timed out"), _result(stdout="ok")]
+        engine = _engine(
+            [_plan(_step(1, "Convert"), _step(2, "Report", [1])),
+             [("convert", {"path": "a.json"})], [("convert", {"path": "a.json"})],
+             "Converted.", "Reported."],
+            tools={"convert": lambda arguments: results.pop(0)},
+        )
+        output, _ = _run(engine)
+        assert "Reported." in output
+        assert "timed out" in output
+
+    def test_only_the_retried_failure_is_forgiven(self):
+        assert self._run_step(["typo.json"], ["a.json"], replies=["DONE", "Deleted."])[2] == [
+            "done", "done"]
+        # Same round: not a retry. Two failures, one success: one is unresolved.
+        assert self._run_step(["typo.json", "a.json"])[2] == ["failed", "pending"]
+        assert self._run_step(["typo.json", "typo.json"], ["a.json"])[2] == ["failed", "pending"]

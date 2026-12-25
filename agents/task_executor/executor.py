@@ -7,12 +7,25 @@ Version 1.2: Planner-backed execution with reasoning traces
 
 import json
 import re
-from typing import Optional, List
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings
 from ..persona import persona_message
 from .planner import TaskPlanner, TaskPlan, TaskStep
 from .reasoner import Reasoner
+
+
+class _ToolCall(NamedTuple):
+    """One finished tool call of a turn, as recorded in the conversation."""
+
+    round: int  # Calls issued by the same assistant message share a round.
+    name: str
+    arguments: str
+    succeeded: bool
+    error: Optional[str]
+
+    def describe_failure(self) -> str:
+        return f"{self.name}({self.arguments}) failed: {self.error}"
 
 
 class AgentExecutor:
@@ -272,7 +285,16 @@ When executing tasks:
         # Check final status
         if self.planner.is_plan_complete(plan):
             plan.status = "done"
-            results.append("\n✅ All steps completed successfully!")
+            recovered = sum(
+                len((step.outputs or {}).get("recovered_failures", [])) for step in plan.steps
+            )
+            if recovered:
+                results.append(
+                    f"\n✅ All steps completed. {recovered} tool call(s) failed on the way "
+                    "and were retried, see ⚠️  above."
+                )
+            else:
+                results.append("\n✅ All steps completed successfully!")
         elif self.planner.has_failed_steps(plan):
             # Failure was already reported inline; ensure status reflects it.
             plan.status = "failed"
@@ -337,11 +359,11 @@ When executing tasks:
                 response_parts.append(chunk)
             result = "".join(response_parts)
 
-            new_tool_messages = [
-                m for m in convo.messages
-                if m.role == "tool" and id(m) not in prior_ids
-            ]
-            tool_error = self._detect_tool_failure(new_tool_messages)
+            new_messages = [m for m in convo.messages if id(m) not in prior_ids]
+            unresolved, retried, corrected = self._sort_tool_failures(new_messages)
+            if corrected and not unresolved and not self._confirm_step_done(step, corrected):
+                unresolved = corrected
+            tool_error = unresolved[0].error if unresolved else None
 
             if tool_error:
                 self.planner.update_step_status(
@@ -363,6 +385,12 @@ When executing tasks:
                     result_lines.extend(["   ✓ Done", "", answer, ""])
                 else:
                     result_lines.append(f"   ✓ {answer}")
+                if retried or corrected:
+                    recovered = [call.describe_failure() for call in retried + corrected]
+                    step.outputs = {"recovered_failures": recovered}
+                    result_lines.extend(
+                        f"   ⚠️  {failure[:300]} (then retried)" for failure in recovered
+                    )
                 self.reasoner.add_observation(f"Step {step.step_number} completed")
                 if step.tool_needed:
                     self.reasoner.add_tool_output(step.tool_needed, result)
@@ -382,6 +410,114 @@ When executing tasks:
         return "\n".join(result_lines)
 
     @staticmethod
+    def _parse_tool_payload(message) -> Dict[str, Any]:
+        """The JSON object stored in a ``tool`` message, or {} if it isn't one."""
+        try:
+            data = json.loads(message.content or "")
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    @classmethod
+    def _sort_tool_failures(
+        cls, turn_messages: List
+    ) -> Tuple[List[_ToolCall], List[_ToolCall], List[_ToolCall]]:
+        """
+        Sort the failed tool calls of a turn by whether the model made up for them.
+
+        The engine lets the model call tools again after seeing their results, so
+        it can repeat a call or fix its arguments. Each success can make up for
+        one failure of the same tool from an EARLIER round of the turn; calls
+        within one round were issued together, so none is a retry of another.
+
+        Args:
+            turn_messages: Every message added during the turn, in order.
+
+        Returns:
+            Three lists: failures nothing made up for; failures whose very same
+            call succeeded later; and failures followed by a success with OTHER
+            arguments. The last may be a corrected call ("wrong path, right
+            path") or unrelated work ("file a, then file b"), which the calls
+            alone cannot tell apart.
+        """
+        calls: List[_ToolCall] = []
+        arguments_by_id: Dict[Any, str] = {}
+        round_number = 0
+        for msg in turn_messages:
+            if msg.role == "assistant" and msg.tool_calls:
+                round_number += 1
+                arguments_by_id = {
+                    call.get("id"): cls._normalize_arguments(call) for call in msg.tool_calls
+                }
+            elif msg.role == "tool":
+                calls.append(_ToolCall(
+                    round=round_number,
+                    name=msg.name or "tool",
+                    arguments=arguments_by_id.get(msg.tool_call_id, ""),
+                    succeeded=cls._parse_tool_payload(msg).get("success") is True,
+                    error=cls._detect_tool_failure([msg]),
+                ))
+
+        unresolved = [call for call in calls if call.error is not None]
+        successes = [call for call in calls if call.succeeded]
+        retried: List[_ToolCall] = []
+        corrected: List[_ToolCall] = []
+        # Exact repeats first, so that a success is not spent on another failure.
+        for same_arguments, made_up_for in ((True, retried), (False, corrected)):
+            for failure in list(unresolved):
+                success = next(
+                    (s for s in successes
+                     if s.name == failure.name and s.round > failure.round
+                     and (not same_arguments or s.arguments == failure.arguments)),
+                    None,
+                )
+                if success is not None:
+                    successes.remove(success)
+                    unresolved.remove(failure)
+                    made_up_for.append(failure)
+        return unresolved, retried, corrected
+
+    @staticmethod
+    def _normalize_arguments(tool_call: Dict[str, Any]) -> str:
+        """A tool call's arguments as text that is equal for equal arguments."""
+        arguments = (tool_call.get("function") or {}).get("arguments") or ""
+        try:
+            return json.dumps(json.loads(arguments), sort_keys=True, ensure_ascii=False)
+        except ValueError:
+            return arguments
+
+    def _confirm_step_done(self, step: TaskStep, failures: List[_ToolCall]) -> bool:
+        """
+        Ask the model whether a step is complete despite failed tool calls.
+
+        Later steps may act on the result (e.g. delete the originals after a
+        conversion), so any reply but a plain DONE counts as not done.
+
+        Args:
+            step: The step whose turn just ended.
+            failures: Failed calls that a later, different call may have replaced.
+
+        Returns:
+            True only if the model answered DONE.
+        """
+        failed = "\n".join(f"- {call.describe_failure()}" for call in failures)
+        # Nothing may run while checking, so the tools are detached.
+        attached_tools = self.chat_engine.tools
+        self.chat_engine.tools = []
+        try:
+            reply = "".join(self.chat_engine.chat(
+                f"Check step {step.step_number} ({step.description}) before moving on. "
+                f"These tool calls failed:\n{failed}\n\n"
+                "Later calls of the same tool succeeded with different arguments. Reply with "
+                "only DONE if those replaced the failed calls and nothing the step asked for "
+                "is missing. Otherwise reply INCOMPLETE and say what is missing.",
+                model=self.model,
+            ))
+        finally:
+            self.chat_engine.tools = attached_tools
+        return reply.strip().strip("*`\"'.").upper() == "DONE"
+
+    @staticmethod
     def _detect_tool_failure(tool_messages: List) -> Optional[str]:
         """
         Return the first tool error among ``tool``-role messages, else None.
@@ -393,12 +529,11 @@ When executing tasks:
         deferred-action signal the caller is meant to act on (see CLAUDE.md), so
         it is skipped.
 
-        This is fail-closed: if any tool invoked during the turn errored, the
-        step is treated as failed even if another tool in the same turn
-        succeeded. A step-execution engine should not report success when a tool
-        it called blew up. (The chat engine makes a single follow-up call and
-        does not retry tools, so a "fail then recover" sequence within one turn
-        does not arise today.)
+        This is fail-closed: if any of these messages is an error, the step is
+        treated as failed even if another tool succeeded. A step-execution engine
+        should not report success when a tool it called blew up. Whether the
+        model made up for a failure later in the turn is decided by
+        ``_sort_tool_failures``.
 
         Args:
             tool_messages: Conversation ``Message`` objects with ``role == 'tool'``.
