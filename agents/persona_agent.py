@@ -6,6 +6,7 @@ their persona and prompts. Everything between "here is a prompt" and "here is
 the answer" lives here, so each agent applies the same rules.
 """
 
+import re
 from contextlib import contextmanager
 from typing import Iterator, Optional
 
@@ -13,6 +14,13 @@ from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings, get_settings
 
 from .persona import PERSONA_EVICTION_PREFIXES, PERSONA_MARKER_PREFIX, persona_message
+
+# ChatEngine reports these outcomes as the response text. A reply that has text
+# before such a note was cut short but is still an answer.
+_NO_ANSWER = re.compile(
+    r"Error: (?P<error>Tool executor not configured|Maximum tool call depth \(\d+\) exceeded)\.?"
+    r"|\[(?P<note>No reply: [^\n]+|Reply stopped by the API's content filter\.)\]"
+)
 
 
 class PersonaAgent:
@@ -115,11 +123,22 @@ class PersonaAgent:
 
         Returns:
             str: The model's answer.
+
+        Raises:
+            RuntimeError: If the engine produced no answer.
         """
         with self._only_own_persona():
             # Consume the iterator (single yield for non-streaming)
-            return "".join(self.chat_engine.chat(
+            response = "".join(self.chat_engine.chat(
                 message=prompt,
                 stream=False,
                 model=self.model or self.settings.get_model_for_task(task_type)
             ))
+
+        if not response.strip():
+            raise RuntimeError("The model returned an empty response")
+        failure = _NO_ANSWER.fullmatch(response.strip())
+        if failure:
+            raise RuntimeError(failure.group("note") or
+                               f"The request was not completed: {failure.group('error')}")
+        return response

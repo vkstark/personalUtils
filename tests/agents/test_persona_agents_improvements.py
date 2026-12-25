@@ -10,10 +10,15 @@ import re
 from types import SimpleNamespace
 
 import pytest
+from openai.types.chat.chat_completion_message_tool_call import (
+    ChatCompletionMessageToolCall,
+    Function,
+)
 
 from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings, get_settings
 from ChatSystem.core.conversation import ConversationManager
+from ChatSystem.tools.tool_result import ToolExecutionResult, ToolStatus
 from agents.agent_manager import AgentManager, AgentType
 from agents.framework_teacher.teacher import FrameworkTeacher
 from agents.persona import PERSONA_MARKER_PREFIX
@@ -31,17 +36,29 @@ def _own_client_cache(monkeypatch):
 
 
 class _Client:
-    """OpenAI client stub: records requests and always answers `reply`."""
+    """
+    OpenAI client stub: records requests and always answers `reply`.
 
-    def __init__(self, reply="ok"):
+    With `reply=CALL_TOOL` it asks for another tool call every time.
+    """
+
+    CALL_TOOL = object()
+
+    def __init__(self, reply="ok", finish_reason="stop"):
         self.reply = reply
+        self.finish_reason = finish_reason
         self.requests = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     def _create(self, **params):
         self.requests.append(params)
         message = SimpleNamespace(content=self.reply, tool_calls=None)
-        return SimpleNamespace(usage=None, choices=[SimpleNamespace(message=message)])
+        if self.reply is self.CALL_TOOL:
+            message = SimpleNamespace(content=None, tool_calls=[ChatCompletionMessageToolCall(
+                id=f"call_{len(self.requests)}", type="function",
+                function=Function(name="noop", arguments="{}"))])
+        choice = SimpleNamespace(message=message, finish_reason=self.finish_reason)
+        return SimpleNamespace(usage=None, choices=[choice])
 
     def prompts(self):
         return [r["messages"][-1]["content"] for r in self.requests]
@@ -69,6 +86,14 @@ def _engine(client=None, history_file=None):
 def _agent(cls, client=None, **kwargs):
     engine = _engine(client)
     return cls(chat_engine=engine, settings=engine.settings, **kwargs), engine.client
+
+
+def _register_noop_tool(engine):
+    engine.register_tools(
+        [{"type": "function", "function": {"name": "noop", "parameters": {}}}],
+        lambda name, args: ToolExecutionResult(
+            status=ToolStatus.SUCCESS, tool_name=name, plain_text="done"),
+    )
 
 
 class TestPersonaIsolation:
@@ -320,6 +345,46 @@ class TestUntrustedTranscripts:
         label = re.search(r"^---(TRANSCRIPT.*) START---$", prompt, re.M).group(1)
         block = prompt.split(f"---{label} START---\n", 1)[1].split(f"\n---{label} END---", 1)[0]
         assert block == transcript
+
+
+class TestRequestsWithoutAnAnswer:
+    @pytest.mark.parametrize("cls,method", [
+        (TranscriptAnalyzer, "analyze"),
+        (TranscriptAnalyzer, "quick_summary"),
+        (TrillionaireFuturist, "respond"),
+        (TrillionaireFuturist, "analyze_opportunity"),
+        (FrameworkTeacher, "teach"),
+        (FrameworkTeacher, "quick_framework"),
+        (FrameworkTeacher, "list_frameworks"),
+    ])
+    @pytest.mark.parametrize("content,finish_reason,reason", [
+        (None, "stop", "empty response"),
+        ("", "length", "tokens before answering. Raise MAX_TOKENS"),
+        ("", "content_filter", "content filter"),
+    ])
+    def test_empty_completion_raises(self, cls, method, content, finish_reason, reason):
+        agent, _ = _agent(cls, _Client(content, finish_reason))
+        with pytest.raises(RuntimeError, match=reason):
+            getattr(agent, method)(TRANSCRIPT)
+
+    def test_reply_cut_off_at_the_token_limit_is_returned(self):
+        teacher, _ = _agent(FrameworkTeacher, _Client("Step 1: list", "length"))
+        assert teacher.teach("focus").startswith("Step 1: list\n\n[Reply cut off")
+
+    @pytest.mark.parametrize("cls,method", [
+        (TrillionaireFuturist, "analyze_opportunity"),
+        (FrameworkTeacher, "teach"),
+    ])
+    def test_running_out_of_tool_calls_raises(self, cls, method):
+        agent, client = _agent(cls, _Client(_Client.CALL_TOOL))
+        _register_noop_tool(agent.chat_engine)
+        with pytest.raises(RuntimeError, match="Maximum tool call depth"):
+            getattr(agent, method)("solar farms")
+
+    def test_answer_that_quotes_an_error_is_returned(self):
+        reply = "Error: Maximum tool call depth (5) exceeded. This log line means..."
+        teacher, _ = _agent(FrameworkTeacher, _Client(reply))
+        assert teacher.teach("explain this log") == reply
 
 
 if __name__ == "__main__":
