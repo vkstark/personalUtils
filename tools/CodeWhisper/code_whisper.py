@@ -18,6 +18,9 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 from dataclasses import dataclass, asdict
 
+# Never scanned unless --exclude replaces them; each matches one complete path component
+DEFAULT_EXCLUDES = ('__pycache__', '.git', '.venv', 'venv', '*.pyc', '*.pyo')
+
 # Color codes for terminal output
 class Colors:
     RESET = '\033[0m'
@@ -570,22 +573,30 @@ class PythonAnalyzer:
         directory = Path(directory)
         results = {}
         
-        exclude_patterns = exclude_patterns or ['__pycache__', '.git', '.venv', 'venv']
+        root_prefix = os.path.join(str(directory), '')
+        
+        def matches(text: str, pattern: str) -> bool:
+            """Glob match if the pattern contains * or ?, substring match otherwise"""
+            if '*' in pattern or '?' in pattern:
+                return fnmatch.fnmatch(text, pattern)
+            return pattern in text
         
         def should_exclude(file_path: Path) -> bool:
             """Check if file should be excluded based on patterns"""
-            file_str = str(file_path)
             file_name = file_path.name
+            if not exclude_patterns:
+                return any(fnmatch.fnmatch(file_name, default) for default in DEFAULT_EXCLUDES)
             
+            # Match below the scanned directory only: where the project itself
+            # lives must not decide what gets analyzed
+            full_path = str(file_path)
+            rel_path = './' + file_path.relative_to(directory).as_posix()
             for pattern in exclude_patterns:
-                # Handle glob patterns (containing * or ?)
-                if '*' in pattern or '?' in pattern:
-                    if fnmatch.fnmatch(file_name, pattern) or fnmatch.fnmatch(file_str, pattern):
-                        return True
-                # Handle simple string matching
-                else:
-                    if pattern in file_str:
-                        return True
+                if matches(file_name, pattern) or matches(rel_path, pattern):
+                    return True
+                # Patterns spelled with the scanned directory, e.g. "proj/build"
+                if matches(full_path, pattern) and not matches(root_prefix, pattern):
+                    return True
             return False
         
         for root, dirs, files in os.walk(directory):
@@ -1192,9 +1203,8 @@ Examples:
                 analyzer.stats['syntax_errors'] = 1
         else:
             # Directory analysis
-            exclude_patterns = args.exclude or ['__pycache__', '.git', '.venv', 'venv', '*.pyc', '*.pyo']
             print(f"Searching for {args.pattern} files...")
-            results = analyzer.analyze_directory(str(path), args.pattern, exclude_patterns)
+            results = analyzer.analyze_directory(str(path), args.pattern, args.exclude)
         
         if not results:
             print("No Python files found to analyze.")
