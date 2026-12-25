@@ -11,7 +11,9 @@ import os
 import sys
 import argparse
 import difflib
-from typing import List
+import html
+import io
+from typing import List, Tuple
 from enum import Enum
 import shutil
 
@@ -49,6 +51,8 @@ class Colors:
     BG_DARK_RED = '\033[101m'
     BG_DARK_GREEN = '\033[102m'
 
+BOM = '\ufeff'  # byte order mark, decoded
+
 class DiffMode(Enum):
     """Different diff display modes"""
     UNIFIED = "unified"
@@ -76,6 +80,7 @@ class FileDiff:
         self.colors = colors and self._supports_color()
         self.show_line_numbers = show_line_numbers
         self.tab_size = tab_size
+        self._show_cr = self._show_missing_newline = self._show_bom = False
 
         # Statistics
         self.stats = {
@@ -105,23 +110,73 @@ class FileDiff:
             line = ' '.join(line.split())
         return line
 
-    def _read_file(self, filepath: str) -> List[str]:
-        """Read file and return lines"""
+    def _read_bytes(self, filepath: str) -> bytes:
+        """Read raw file content"""
+        with open(filepath, 'rb') as f:
+            return f.read()
+
+    def _decode(self, data: bytes) -> Tuple[str, str]:
+        """Decode file content; returns the text and the encoding that was used"""
+        if data.isascii():
+            return data.decode('ascii'), 'ascii'
         try:
-            with open(filepath, 'r', encoding='utf-8') as f:
-                lines = f.readlines()
+            return data.decode('utf-8'), 'utf-8'
         except UnicodeDecodeError:
-            try:
-                with open(filepath, 'r', encoding='latin-1') as f:
-                    lines = f.readlines()
-            except Exception as e:
-                raise Exception(f"Cannot read file {filepath}: {e}")
+            return data.decode('latin-1'), 'latin-1'  # accepts any bytes
+
+    def _encodings_differ(self, encoding1: str, encoding2: str) -> bool:
+        """Check for a change of encoding; ASCII text is the same in the others"""
+        return encoding1 != encoding2 and 'ascii' not in (encoding1, encoding2)
+
+    def _split_lines(self, text: str) -> List[str]:
+        """Split text into lines, keeping the original line endings"""
+        lines = io.StringIO(text, newline='\n').readlines()
 
         # Process lines based on options
         if self.ignore_blank_lines:
             lines = [line for line in lines if line.strip()]
 
         return lines
+
+    def _read_file(self, filepath: str) -> List[str]:
+        """Read file and return lines"""
+        return self._split_lines(self._decode(self._read_bytes(filepath))[0])
+
+    def _display(self, line: str, width: int = 0) -> str:
+        """Line for the display modes, shortened to width if given.
+
+        Differences that would be invisible are spelled out, so that two lines
+        reported as different also look different.
+        """
+        mark = ''
+        if line.endswith('\r\n'):
+            text = line[:-2]
+            if self._show_cr:
+                mark = '^M'
+        elif line.endswith('\n'):
+            text = line[:-1]
+        else:
+            text = line
+            if self._show_missing_newline:
+                mark = '[no newline]'
+
+        text = text.replace('\r', '^M')
+        if self._show_bom:
+            text = text.replace(BOM, '<BOM>')
+        if width and len(text + mark) > width:
+            text = text[:max(width - 3 - len(mark), 0)] + "..."
+        return text + mark
+
+    def _ignores_anything(self) -> bool:
+        """Check if any option hides differences between the files"""
+        return self.ignore_whitespace or self.ignore_blank_lines or self.ignore_case
+
+    def _file_note(self, message: str, mode: DiffMode) -> str:
+        """Format a result that is about the files as a whole"""
+        if mode == DiffMode.HTML:
+            return ('<!DOCTYPE html>\n<html><head><meta charset="utf-8"></head>'
+                    f'<body><p>{html.escape(message)}</p></body></html>')
+        return message
 
     def _matcher(self, lines1: List[str], lines2: List[str]) -> difflib.SequenceMatcher:
         """Match the lines of both files, honoring the ignore options"""
@@ -147,26 +202,56 @@ class FileDiff:
             raise FileNotFoundError(f"File not found: {file2}")
 
         # Read files
-        lines1 = self._read_file(file1)
-        lines2 = self._read_file(file2)
+        data1 = self._read_bytes(file1)
+        data2 = self._read_bytes(file2)
+        text1, encoding1 = self._decode(data1)
+        text2, encoding2 = self._decode(data2)
+        lines1 = self._split_lines(text1)
+        lines2 = self._split_lines(text2)
 
         # Reset statistics
         for key in self.stats:
             self.stats[key] = 0
 
         matcher = self._matcher(lines1, lines2)
+        encodings_differ = self._encodings_differ(encoding1, encoding2)
+        if encodings_differ and all(opcode[0] == 'equal' for opcode in matcher.get_opcodes()):
+            self.stats['total_changes'] = 1
+            return self._file_note(f"Files {file1} and {file2} have the same text but different "
+                                   f"encodings ({encoding1} and {encoding2})", mode)
+
+        # Point out what cannot be seen in the lines themselves
+        endings = {line.endswith('\r\n') for line in lines1 + lines2 if line.endswith('\n')}
+        self._show_cr = len(endings) > 1 and not self.ignore_whitespace
+        self._show_missing_newline = lines1[-1:] != lines2[-1:] and not self.ignore_whitespace
+        self._show_bom = text1.startswith(BOM) != text2.startswith(BOM)
+        notes = []
+        if encodings_differ:
+            notes.append(f"Encodings: {file1} is {encoding1}, {file2} is {encoding2}")
+        if mode in (DiffMode.UNIFIED, DiffMode.CONTEXT):
+            # These print the lines unchanged, so nothing in them shows the difference
+            if self._show_cr:
+                crlf1 = sum(line.endswith('\r\n') for line in lines1)
+                crlf2 = sum(line.endswith('\r\n') for line in lines2)
+                notes.append(f"Line endings: {file1} has CRLF on {crlf1} of {len(lines1)} lines, "
+                             f"{file2} on {crlf2} of {len(lines2)}")
+            if self._show_bom:
+                notes.append(f"Byte order mark: only in {file1 if text1.startswith(BOM) else file2}")
+        # patch skips text above the headers
+        note = ''.join(line + '\n' for line in notes)
 
         # Generate diff based on mode
         if mode == DiffMode.UNIFIED:
-            return self._unified_diff(file1, file2, lines1, lines2, matcher)
+            return note + self._unified_diff(file1, file2, lines1, lines2, matcher)
         elif mode == DiffMode.CONTEXT:
-            return self._context_diff(file1, file2, lines1, lines2, matcher)
+            return note + self._context_diff(file1, file2, lines1, lines2, matcher)
         elif mode == DiffMode.SIDE_BY_SIDE:
-            return self._side_by_side_diff(file1, file2, lines1, lines2, matcher)
+            return note + self._side_by_side_diff(file1, file2, lines1, lines2, matcher)
         elif mode == DiffMode.MINIMAL:
-            return self._minimal_diff(file1, file2, lines1, lines2, matcher)
+            return note + self._minimal_diff(file1, file2, lines1, lines2, matcher)
         elif mode == DiffMode.HTML:
-            return self._html_diff(file1, file2, lines1, lines2, matcher)
+            page = self._html_diff(file1, file2, lines1, lines2, matcher)
+            return page.replace('<body>', f'<body>\n    <p>{html.escape(note)}</p>', 1) if note else page
         else:
             raise ValueError(f"Unknown diff mode: {mode}")
 
@@ -285,14 +370,8 @@ class FileDiff:
             if tag == 'equal':
                 # Lines are the same
                 for i in range(i1, i2):
-                    line1 = lines1[i].rstrip('\n')
-                    line2 = lines2[j1 + (i - i1)].rstrip('\n')
-
-                    # Truncate if needed
-                    if len(line1) > col_width - 5:
-                        line1 = line1[:col_width - 8] + "..."
-                    if len(line2) > col_width - 5:
-                        line2 = line2[:col_width - 8] + "..."
+                    line1 = self._display(lines1[i], col_width - 5)
+                    line2 = self._display(lines2[j1 + (i - i1)], col_width - 5)
 
                     line_num = f"{i+1:4d} " if self.show_line_numbers else ""
                     left = f"{line_num}{line1:<{col_width - len(line_num)}}"
@@ -304,9 +383,7 @@ class FileDiff:
             elif tag == 'delete':
                 # Lines only in file1
                 for i in range(i1, i2):
-                    line = lines1[i].rstrip('\n')
-                    if len(line) > col_width - 5:
-                        line = line[:col_width - 8] + "..."
+                    line = self._display(lines1[i], col_width - 5)
 
                     line_num = f"{i+1:4d} " if self.show_line_numbers else ""
                     left = f"{line_num}{line:<{col_width - len(line_num)}}"
@@ -321,9 +398,7 @@ class FileDiff:
             elif tag == 'insert':
                 # Lines only in file2
                 for j in range(j1, j2):
-                    line = lines2[j].rstrip('\n')
-                    if len(line) > col_width - 5:
-                        line = line[:col_width - 8] + "..."
+                    line = self._display(lines2[j], col_width - 5)
 
                     left = " " * col_width
                     line_num = f"{j+1:4d} " if self.show_line_numbers else ""
@@ -338,9 +413,7 @@ class FileDiff:
             elif tag == 'replace':
                 # Lines are different
                 for i in range(i1, i2):
-                    line = lines1[i].rstrip('\n')
-                    if len(line) > col_width - 5:
-                        line = line[:col_width - 8] + "..."
+                    line = self._display(lines1[i], col_width - 5)
 
                     line_num = f"{i+1:4d} " if self.show_line_numbers else ""
                     left = f"{line_num}{line:<{col_width - len(line_num)}}"
@@ -350,9 +423,7 @@ class FileDiff:
                                 " " * (col_width - 1))
 
                 for j in range(j1, j2):
-                    line = lines2[j].rstrip('\n')
-                    if len(line) > col_width - 5:
-                        line = line[:col_width - 8] + "..."
+                    line = self._display(lines2[j], col_width - 5)
 
                     left = " " * col_width
                     line_num = f"{j+1:4d} " if self.show_line_numbers else ""
@@ -384,24 +455,24 @@ class FileDiff:
 
             if tag == 'delete':
                 for i in range(i1, i2):
-                    line = lines1[i].rstrip('\n')
+                    line = self._display(lines1[i])
                     output.append(self._colorize(f"- {line}", Colors.BRIGHT_RED))
                     self.stats['deleted_lines'] += 1
                     self.stats['total_changes'] += 1
 
             elif tag == 'insert':
                 for j in range(j1, j2):
-                    line = lines2[j].rstrip('\n')
+                    line = self._display(lines2[j])
                     output.append(self._colorize(f"+ {line}", Colors.BRIGHT_GREEN))
                     self.stats['added_lines'] += 1
                     self.stats['total_changes'] += 1
 
             elif tag == 'replace':
                 for i in range(i1, i2):
-                    line = lines1[i].rstrip('\n')
+                    line = self._display(lines1[i])
                     output.append(self._colorize(f"- {line}", Colors.BRIGHT_RED))
                 for j in range(j1, j2):
-                    line = lines2[j].rstrip('\n')
+                    line = self._display(lines2[j])
                     output.append(self._colorize(f"+ {line}", Colors.BRIGHT_GREEN))
                 self.stats['modified_lines'] += max(i2 - i1, j2 - j1)
                 self.stats['total_changes'] += max(i2 - i1, j2 - j1)
@@ -422,8 +493,9 @@ class FileDiff:
             if tag == 'equal':
                 lines2[j1:j2] = lines1[i1:i2]
 
-        html = differ.make_file(
-            lines1, lines2,
+        page = differ.make_file(
+            [self._display(line) for line in lines1],
+            [self._display(line) for line in lines2],
             fromdesc=file1,
             todesc=file2,
             context=True,
@@ -444,7 +516,7 @@ class FileDiff:
                 self.stats['modified_lines'] += max(i2 - i1, j2 - j1)
                 self.stats['total_changes'] += max(i2 - i1, j2 - j1)
 
-        return html
+        return page
 
     def get_statistics(self) -> str:
         """Get formatted statistics"""
@@ -462,14 +534,18 @@ class FileDiff:
 
     def are_files_identical(self, file1: str, file2: str) -> bool:
         """Check if two files are identical"""
-        lines1 = self._read_file(file1)
-        lines2 = self._read_file(file2)
+        data1 = self._read_bytes(file1)
+        data2 = self._read_bytes(file2)
+        if data1 == data2 or not self._ignores_anything():
+            return data1 == data2
 
-        if self.ignore_whitespace or self.ignore_case:
-            lines1 = [self._normalize_line(line) for line in lines1]
-            lines2 = [self._normalize_line(line) for line in lines2]
+        text1, encoding1 = self._decode(data1)
+        text2, encoding2 = self._decode(data2)
+        if self._encodings_differ(encoding1, encoding2):
+            return False
 
-        return lines1 == lines2
+        return ([self._normalize_line(line) for line in self._split_lines(text1)] ==
+                [self._normalize_line(line) for line in self._split_lines(text2)])
 
 def main():
     """Main function with command line interface"""
@@ -567,7 +643,7 @@ Examples:
 
         # Output
         if args.output:
-            with open(args.output, 'w', encoding='utf-8') as f:
+            with open(args.output, 'w', encoding='utf-8', newline='') as f:
                 # Remove color codes for file output
                 import re
                 clean_output = re.sub(r'\033\[[0-9;]*m', '', diff_output)
