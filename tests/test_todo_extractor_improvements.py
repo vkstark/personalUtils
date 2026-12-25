@@ -176,3 +176,22 @@ class TestAuthor:
         path.write_text(f"# {comment}\n")
         (todo,) = scan(path)
         assert (todo.author, todo.text) == (author, text)
+
+
+class TestExtensions:
+    """An extension the user clearly meant must not silently scan nothing."""
+
+    @pytest.mark.parametrize("extension", ["py", ".PY", "*.py"])
+    def test_other_spellings_of_an_extension(self, tmp_path, extension):
+        (tmp_path / "a.py").write_text("# TODO: one\n")
+        (tmp_path / "b.js").write_text("// TODO: two\n")
+
+        result = run(tmp_path, "--extensions", extension)
+
+        assert result.returncode == 1
+        assert "Files Scanned: 1" in result.stdout
+
+    def test_upper_case_file_name_is_scanned_by_default(self, tmp_path):
+        (tmp_path / "LEGACY.C").write_text("/* FIXME: port this */\n")
+
+        assert [t.text for t in scan(tmp_path)] == ["port this"]
