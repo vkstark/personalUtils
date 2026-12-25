@@ -11,8 +11,9 @@ import select
 import stat
 import sys
 import logging
+from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.markup import escape
@@ -51,6 +52,16 @@ def _more_input_waiting() -> bool:
 # What /file asks by default. The Transcript Analyzer answers it with its full
 # analysis, and any other question with just an answer.
 _ANALYZE_FILE = "Analyze this file"
+
+
+def _excerpt(text: str, around: str = "", size: int = 300) -> str:
+    """Up to `size` characters of `text` on one line, centred on `around` if given."""
+    flat = " ".join(text.split())
+    # The match can vanish when it spans a line break; fall back to the start
+    middle = max(flat.lower().find(" ".join(around.lower().split())), 0) if around else 0
+    start = max(middle - size // 2, 0)
+    end = start + size
+    return ("… " if start else "") + flat[start:end] + (" …" if end < len(flat) else "")
 
 
 def _split_path(arg: str) -> Tuple[str, str]:
@@ -158,6 +169,7 @@ Type your message or try these commands:
 - `/agent` - Switch agent
 - `/tools` - List available tools
 - `/file` - Send a file to the agent
+- `/history` - Reread or search this conversation
 - `/session` - Manage named conversation sessions
 - `/stats` - Show usage statistics
 - `/health` - Tool health dashboard
@@ -189,6 +201,7 @@ Type your message or try these commands:
             ("/summarize", "Manually trigger conversation summarization"),
             ("/clear", "Clear conversation history"),
             ("/file <path> [question]", "Send a text file to the agent, with a question about it"),
+            ("/history [N | #N | find TEXT]", "Reread the last N messages, message N in full, or search them"),
             ("/export [file]", "Export conversation to file (.json, .md or .txt)"),
             ("/model [name]", "Show or change the model"),
             ("/exit or /quit", "Exit the chat"),
@@ -480,6 +493,76 @@ Type your message or try these commands:
         self.settings.model_name = name
         self.console.print(f"[green]✓[/green] Model changed to {name}")
 
+    def _chat_messages(self) -> List[Tuple[int, Message, str]]:
+        """What the user typed and the agent answered, numbered from 1.
+
+        Leaves out system prompts, tool traffic and the agents' own prompts.
+        """
+        messages = [
+            (m, m.content if m.shown is None else m.shown)
+            for m in self.conversation.messages if m.role in ("user", "assistant")
+        ]
+        spoken = [(m, text) for m, text in messages if text and not text.startswith("[Reasoning Trace]")]
+        return [(n, m, text) for n, (m, text) in enumerate(spoken, 1)]
+
+    def _labelled(self, request: str, ask: Callable[[], str]) -> str:
+        """Run one turn, noting what the user typed and read for /history."""
+        earlier = list(self.conversation.messages)
+        try:
+            answer = ask()
+        except KeyboardInterrupt:
+            self.conversation.label_turn(earlier, request, "[Interrupted before the answer was complete]")
+            raise
+        except Exception as e:
+            self.conversation.label_turn(earlier, request, f"[Failed: {e}]")
+            raise
+        self.conversation.label_turn(earlier, request, answer)
+        return answer
+
+    def _announce_resumed_history(self):
+        """Say that earlier messages are loaded; the model sees them, so should the user."""
+        count = len(self._chat_messages())
+        if count:
+            self.console.print(
+                f"[dim]Continuing a conversation of {count} messages. /history shows them, /clear starts over.[/dim]"
+            )
+
+    def show_history(self, arg: Optional[str] = None):
+        """Handle /history [N | #N | find TEXT]"""
+        messages = self._chat_messages()
+        words = (arg or "10").split(maxsplit=1)
+        find = words[1].strip("\"'") if words[0].lower() == "find" and len(words) > 1 else ""
+
+        if find:
+            matches = [entry for entry in messages if find.lower() in entry[2].lower()]
+            for n, m, text in matches[-20:]:
+                self._print_message(n, m, _excerpt(text, find))
+            shown = ", showing the last 20" if len(matches) > 20 else ""
+            self.console.print(
+                f"[dim]{len(matches)} of {len(messages)} messages contain \"{escape(find)}\"{shown}[/dim]"
+            )
+        elif len(words) == 1 and words[0].lstrip("#").isdecimal():
+            number = int(words[0].lstrip("#"))
+            if not words[0].startswith("#"):
+                for n, m, text in messages[-number:] if number else []:
+                    self._print_message(n, m, _excerpt(text))
+                self.console.print(f"[dim]{len(messages)} messages in total. /history #N shows one in full.[/dim]")
+            elif 1 <= number <= len(messages):
+                _, message, text = messages[number - 1]
+                self._print_message(number, message)
+                self.console.print(Markdown(text, code_theme=self.cli_config["theme"]))
+            else:
+                self.console.print(f"[red]No message #{number}.[/red] There are {len(messages)}.")
+        else:
+            self.console.print("[red]Usage:[/red] /history | /history 25 | /history #7 | /history find some words")
+
+    def _print_message(self, number: int, message: Message, text: str = ""):
+        who = "[bold green]You[/bold green]" if message.role == "user" else "[bold cyan]Agent[/bold cyan]"
+        when = message.timestamp.astimezone().strftime("%Y-%m-%d %H:%M")
+        self.console.print(f"\n#{number} {who} [dim]{when}[/dim]")
+        if text:
+            self.console.print(text, markup=False, highlight=False)
+
     def export_conversation(self, filename: Optional[str] = None):
         """Export the conversation; the file's extension selects the format"""
         if not filename:
@@ -538,6 +621,7 @@ Type your message or try these commands:
         self.session_name = name
         self._session_history = path
         self.console.print(f"\n[green]✓ Session:[/green] {name}")
+        self._announce_resumed_history()
 
     def _follow_diverted_session(self):
         """Adopt the session the conversation moved to when another terminal took its file."""
@@ -552,8 +636,6 @@ Type your message or try these commands:
         table = Table(title="Sessions", show_header=True)
         table.add_column("Session", style="cyan", no_wrap=True)
         table.add_column("Last Modified", style="white")
-
-        from datetime import datetime
 
         # Same fallback ConversationManager uses when no history path is configured
         default_path = Path(self.settings.history_file).expanduser() if self.settings.history_file \
@@ -667,6 +749,9 @@ Type your message or try these commands:
         `piped` is text the prompt is about, such as a file.
         """
         text = "\n\n".join(part for part in (prompt, piped) if part)
+        return self._labelled(text, lambda: self._answer_once(text, prompt, piped))
+
+    def _answer_once(self, text: str, prompt: str, piped: str) -> str:
         if self.agent_manager.current_agent_type is AgentType.TASK_EXECUTOR and self.agent:
             # Its planner mixes progress into the answer and turns failures
             # into text; a script needs neither.
@@ -788,6 +873,9 @@ Type your message or try these commands:
         elif base_cmd == "/file":
             self.send_file(cmd_arg)
 
+        elif base_cmd == "/history":
+            self.show_history(cmd_arg)
+
         elif base_cmd == "/export":
             self.export_conversation(cmd_arg)
 
@@ -839,8 +927,10 @@ Type your message or try these commands:
             f"[bold cyan]🤖 {agent_info.get('name', 'Assistant')}:[/bold cyan]"
         )
 
+        # For /history, a file is represented by its "[File: name]" line
+        typed = message if attachment is None else f"{message} {attachment.splitlines()[0]}"
         with self.console.status("[cyan]Working...", spinner="dots"):
-            response = self._ask_agent(message, attachment)
+            response = self._labelled(typed, lambda: self._ask_agent(message, attachment))
 
         self.console.print(
             Markdown(response or "", code_theme=self.cli_config["theme"])
@@ -937,6 +1027,7 @@ Type your message or try these commands:
 
         # Display welcome
         self.display_welcome()
+        self._announce_resumed_history()
 
         while True:
             try:

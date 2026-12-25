@@ -96,6 +96,8 @@ class Message(BaseModel):
         tool_call_id (Optional[str]): The ID of the tool call, used for responses
             from a 'tool' role.
         timestamp (datetime): The timestamp of when the message was created.
+        shown (Optional[str]): What people should see instead of `content` when
+            rereading the chat; "" hides the message. Never sent to the API.
     """
 
     role: Literal["system", "user", "assistant", "tool"]
@@ -105,6 +107,7 @@ class Message(BaseModel):
     tool_call_id: Optional[str] = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     tokens: Optional[int] = None
+    shown: Optional[str] = None
 
     def get_token_count(self, encoding: Any) -> int:
         """
@@ -430,6 +433,44 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
         if any(m.role == "system" and m.content == content for m in self.messages):
             return
         self.add_message(role="system", content=content)
+
+    def label_turn(self, earlier: List[Message], request: str, answer: str) -> None:
+        """
+        Records what the user typed and read in the turn that just ended.
+
+        Agents wrap requests in prompts of their own, and a planned task adds a
+        whole series of prompts and replies that the user never saw. The turn's
+        first user message gets `request` as its `shown` text, its last
+        assistant message `answer`, and all messages between them are hidden.
+
+        Args:
+            earlier (List[Message]): The messages from before the turn.
+            request (str): The message as the user typed it.
+            answer (str): The reply as the user saw it.
+        """
+        known = {id(m) for m in earlier}
+        added = [
+            i for i, m in enumerate(self.messages)
+            if id(m) not in known and m.role in ("user", "assistant")
+        ]
+        labels = {i: "" for i in added}
+        for i in [i for i in added if self.messages[i].role == "user"][:1]:
+            labels[i] = request
+        for i in [i for i in added if self.messages[i].role == "assistant"][-1:]:
+            labels[i] = answer
+
+        changed = False
+        for i, label in labels.items():
+            message = self.messages[i]
+            if label == (message.content or ""):
+                continue
+            message.shown = label
+            changed = True
+            # Refresh just this entry; dropping the cache would re-dump everything
+            if self._cached_dumped_messages is not None:
+                self._cached_dumped_messages[i] = message.model_dump(mode='json')
+        if changed and self.auto_save:
+            self._save_history()
 
     def remove_system_messages_by_prefix(self, prefixes: Tuple[str, ...]) -> int:
         """
