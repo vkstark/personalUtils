@@ -17,6 +17,7 @@ from typing import Dict, Any, Optional, List, Union
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .git_guard import check_git_dir
 from .tool_adapter import ToolAdapter
 from .tool_result import ToolExecutionResult, ToolStatus
 
@@ -407,6 +408,8 @@ class ToolExecutor:
                 return f"Items of '{key}' may not start with '-': {value!r}"
         if function_name == "extract_todos":
             return self._check_scan_extensions(args)
+        if function_name == "analyze_git_repository" and self.sandbox_root is not None:
+            return check_git_dir(self._resolve_path(args.get("repo_path") or "."), self.sandbox_root, _child_env())
         if function_name == "test_api_endpoint":
             return self._check_url(args.get("url"))
         return None
