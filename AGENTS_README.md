@@ -380,6 +380,11 @@ strategy_request = f"Based on these insights, what strategic moves should I make
 strategy = futurist.respond(strategy_request)
 ```
 
+Agents can share one `ChatEngine`, or reload the same history file. Requests made by the Transcript
+Analyzer, Trillionaire Futurist and Framework Teacher carry only that agent's own persona. The Task
+Executor does not do this: its requests also carry any other persona in the conversation, so give it its
+own engine and history file.
+
 ### Custom Personas
 
 You can modify agent personas by editing:
@@ -416,6 +421,8 @@ You can modify agent personas by editing:
 ```
 agents/
 ├── agent_manager.py                 # Orchestrates all agents
+├── persona.py                       # Marker that identifies persona messages
+├── persona_agent.py                 # Base class of the three persona agents
 ├── task_executor/                   # Original task executor
 │   ├── executor.py
 │   ├── planner.py

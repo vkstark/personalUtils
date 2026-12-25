@@ -1,0 +1,114 @@
+"""
+Shared request path for the persona agents.
+
+TranscriptAnalyzer, TrillionaireFuturist and FrameworkTeacher differ only in
+their persona and prompts. Everything between "here is a prompt" and "here is
+the answer" lives here, so each agent applies the same rules.
+"""
+
+from contextlib import contextmanager
+from typing import Iterator, Optional
+
+from ChatSystem.core.chat_engine import ChatEngine
+from ChatSystem.core.config import Settings, get_settings
+
+from .persona import PERSONA_EVICTION_PREFIXES, PERSONA_MARKER_PREFIX, persona_message
+
+
+class PersonaAgent:
+    """
+    Base class for agents defined by a fixed system persona.
+
+    Subclasses set `AGENT_KEY` (the matching AgentType value) and
+    `SYSTEM_PERSONA`, and send their prompts through `_ask()`.
+    """
+
+    AGENT_KEY: str = ""
+    SYSTEM_PERSONA: str = ""
+
+    def __init__(
+        self,
+        chat_engine: Optional[ChatEngine] = None,
+        settings: Optional[Settings] = None,
+        max_iterations: int = 3,
+        model: Optional[str] = None
+    ):
+        """
+        Initializes the agent and adds its persona to the conversation.
+
+        Args:
+            chat_engine (Optional[ChatEngine], optional): The chat engine for
+                LLM interactions. If None, a new one is created. Defaults to None.
+            settings (Optional[Settings], optional): Application settings. If
+                None, default settings are loaded. Defaults to None.
+            max_iterations (int, optional): The maximum number of iterations.
+                Defaults to 3.
+            model (Optional[str], optional): Model for every request. If None,
+                the configured model for the kind of request is used.
+        """
+        self.chat_engine = chat_engine or ChatEngine()
+        self.settings = settings or get_settings()
+        self.max_iterations = max_iterations
+        self.model = model
+
+        # Set the system persona (idempotent — history may already contain it)
+        self.chat_engine.conversation.ensure_system_message(self._persona())
+
+    def _persona(self) -> str:
+        """The marked persona message, identical to the one AgentManager injects."""
+        return persona_message(self.AGENT_KEY, self.SYSTEM_PERSONA)
+
+    @contextmanager
+    def _only_own_persona(self) -> Iterator[None]:
+        """
+        Makes this agent's persona the only one in the conversation for a request.
+
+        Engines can be shared between agents, and a history file reloaded from
+        disk carries the persona of whichever agent used it last. Other agents'
+        personas are put back afterwards because they may still be in use.
+        """
+        conversation = self.chat_engine.conversation
+        persona = self._persona()
+        present = [
+            m.content for m in conversation.messages
+            if m.role == "system" and m.content
+            and m.content.startswith(PERSONA_EVICTION_PREFIXES)
+        ]
+        if present == [persona]:
+            yield
+            return
+
+        own_marker = persona.split("\n", 1)[0]
+        others = [
+            content for content in present
+            if content.startswith(PERSONA_MARKER_PREFIX) and not content.startswith(own_marker)
+        ]
+        with conversation.batch_saves():
+            conversation.remove_system_messages_by_prefix(PERSONA_EVICTION_PREFIXES)
+            conversation.ensure_system_message(persona)
+        try:
+            yield
+        finally:
+            with conversation.batch_saves():
+                for content in others:
+                    conversation.ensure_system_message(content)
+
+    def _ask(self, prompt: str, task_type: str) -> str:
+        """
+        Sends one prompt to the LLM as this agent and returns its answer.
+
+        Args:
+            prompt (str): The complete user message to send.
+            task_type (str): The model tier to use when the agent has no
+                explicit model (a key of the `models` block in config.yaml).
+
+        Returns:
+            str: The model's answer.
+        """
+        with self._only_own_persona():
+            # Consume the iterator (single yield for non-streaming)
+            return "".join(self.chat_engine.chat(
+                message=prompt,
+                stream=False,
+                model=self.model or self.settings.get_model_for_task(task_type)
+            ))

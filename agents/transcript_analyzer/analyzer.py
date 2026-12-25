@@ -7,11 +7,11 @@ business value, mental models, and strategic frameworks.
 
 from typing import Optional, Dict, Any
 from ChatSystem.core.chat_engine import ChatEngine
-from ChatSystem.core.config import Settings, get_settings
-from ..persona import persona_message
+from ChatSystem.core.config import Settings
+from ..persona_agent import PersonaAgent
 
 
-class TranscriptAnalyzer:
+class TranscriptAnalyzer(PersonaAgent):
     """
     An agent that performs a deep, multi-dimensional analysis of transcripts.
 
@@ -25,6 +25,8 @@ class TranscriptAnalyzer:
         settings (Settings): The application settings.
         max_iterations (int): The maximum number of iterations for the agent.
     """
+
+    AGENT_KEY = "transcript_analyzer"
 
     SYSTEM_PERSONA = """You are an elite Transcript Intelligence Analyst with 20+ years of experience in strategic business analysis, cognitive psychology, and executive development.
 
@@ -371,14 +373,7 @@ Begin every analysis by carefully reading the transcript multiple times, then pr
             max_iterations (int, optional): The maximum number of iterations.
                 Defaults to 3.
         """
-        self.chat_engine = chat_engine or ChatEngine()
-        self.settings = settings or get_settings()
-        self.max_iterations = max_iterations
-        self.model = model
-
-        # Set the system persona (idempotent — history may already contain it)
-        self.chat_engine.conversation.ensure_system_message(
-            persona_message("transcript_analyzer", self.SYSTEM_PERSONA))
+        super().__init__(chat_engine, settings, max_iterations, model)
 
     def analyze(self, transcript: str) -> str:
         """
@@ -402,15 +397,7 @@ Begin every analysis by carefully reading the transcript multiple times, then pr
 
 Provide your complete analysis report following the structured format."""
 
-        # Use the chat engine to generate analysis
-        response_gen = self.chat_engine.chat(
-            message=analysis_prompt,
-            stream=False,
-            model=self.model or self.settings.get_model_for_task("reasoning")
-        )
-
-        # Consume the iterator (single yield for non-streaming)
-        return "".join(response_gen)
+        return self._ask(analysis_prompt, "reasoning")
 
     def quick_summary(self, transcript: str) -> Dict[str, Any]:
         """
@@ -436,13 +423,4 @@ Keep it brief and punchy.
 {transcript}
 ---TRANSCRIPT END---"""
 
-        response_gen = self.chat_engine.chat(
-            message=summary_prompt,
-            stream=False,
-            model=self.model or self.settings.get_model_for_task("general")
-        )
-
-        # Consume the iterator (single yield for non-streaming)
-        response = "".join(response_gen)
-
-        return {"summary": response}
+        return {"summary": self._ask(summary_prompt, "general")}
