@@ -298,36 +298,55 @@ Important:
         LLM-generated plans can contain duplicate / restarted step numbers and
         dependencies on non-existent (hallucinated) or cyclic step numbers. Left
         unfixed, these cause silent execution deadlocks (a step whose dependency
-        never completes) or wrong-target status updates. This renumbers steps
-        sequentially (1..N, guaranteeing uniqueness) and rewrites each step's
-        dependencies to reference only real, earlier steps (forward-only, which
-        also breaks cycles).
+        never completes) or wrong-target status updates. This moves any step
+        listed before its own dependencies to after them (otherwise keeping the
+        listed order), renumbers steps sequentially (1..N, guaranteeing
+        uniqueness) and rewrites each step's dependencies to reference only
+        real, earlier steps (which also breaks cycles).
 
         Args:
             steps: Parsed steps, possibly with duplicate numbers or bad deps.
 
         Returns:
-            The same list with normalized step_number and dependencies.
+            The steps in execution order, with normalized step_number and
+            dependencies.
         """
         if not steps:
             return steps
 
-        # Map each original step_number to the position of its FIRST occurrence.
-        old_to_new: Dict[int, int] = {}
-        for i, step in enumerate(steps, start=1):
-            old_to_new.setdefault(step.step_number, i)
+        # Map each original step_number to the index of its FIRST occurrence.
+        first_index: Dict[int, int] = {}
+        for i, step in enumerate(steps):
+            first_index.setdefault(step.step_number, i)
 
-        for i, step in enumerate(steps, start=1):
-            remapped = []
+        depends_on: List[List[int]] = []
+        for i, step in enumerate(steps):
+            targets: List[int] = []
             for dep in step.dependencies:
-                mapped = old_to_new.get(dep)
-                # Keep only dependencies that point at a real, earlier step.
-                if mapped is not None and mapped < i and mapped not in remapped:
-                    remapped.append(mapped)
-            step.dependencies = remapped
-            step.step_number = i
+                target = first_index.get(dep)
+                if target is not None and target != i and target not in targets:
+                    targets.append(target)
+            depends_on.append(targets)
 
-        return steps
+        # Repeatedly take the first step whose dependencies are all placed. If
+        # none qualifies the rest is cyclic: take the first and drop its
+        # unplaced dependencies.
+        new_number: Dict[int, int] = {}
+        ordered: List[TaskStep] = []
+        remaining = list(range(len(steps)))
+        while remaining:
+            i = next(
+                (r for r in remaining if all(d in new_number for d in depends_on[r])),
+                remaining[0],
+            )
+            remaining.remove(i)
+            step = steps[i]
+            step.dependencies = [new_number[d] for d in depends_on[i] if d in new_number]
+            step.step_number = len(ordered) + 1
+            new_number[i] = step.step_number
+            ordered.append(step)
+
+        return ordered
 
     def _parse_numbered_list(self, response: str, available_tools: List[str]) -> List[TaskStep]:
         """
