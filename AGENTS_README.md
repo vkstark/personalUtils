@@ -309,6 +309,15 @@ teacher = manager.get_agent(AgentType.FRAMEWORK_TEACHER)
 framework = teacher.teach("How do I build resilience?")
 ```
 
+An agent created directly uses the settings you give it, including the API key and history file:
+
+```python
+from ChatSystem.core.config import Settings
+
+work = Settings(openai_api_key="sk-...", history_file="work_history.json")
+futurist = TrillionaireFuturist(settings=work)
+```
+
 ### Via Test Suite
 
 ```bash
