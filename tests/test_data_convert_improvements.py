@@ -123,3 +123,15 @@ class TestWellFormedXml:
         converter = DataConverter(colors=False)
 
         assert converter._parse_xml(converter._to_xml(data)) == data
+
+
+class TestInputWithBom:
+    def test_csv_from_excel(self, temp_dir):
+        text = convert(temp_dir, "\ufeffname,age\nBob,3\n", "in.csv", "out.json")
+
+        assert json.loads(text) == [{"name": "Bob", "age": "3"}]
+
+    def test_json_with_bom(self, temp_dir):
+        text = convert(temp_dir, '\ufeff{"name": "Bob"}', "in.json", "out.yaml")
+
+        assert text == "name: Bob\n"

@@ -112,7 +112,8 @@ class DataConverter:
 
         print(self._colorize(f"Reading {format.upper()} file: {filepath}", Colors.CYAN))
 
-        with open(filepath, 'r', encoding='utf-8') as f:
+        # utf-8-sig: a BOM would otherwise end up in the first key or break parsing
+        with open(filepath, 'r', encoding='utf-8-sig') as f:
             content = f.read()
 
         if format == 'json':
