@@ -521,11 +521,23 @@ class BulkRename:
         """Number of files behind the recorded steps (a parked file has two)"""
         return sum(1 for op in operations if 'origin' not in op)
 
+    @staticmethod
+    def _exists_after(path: Path, moves: List[Tuple[Path, Path]]) -> bool:
+        """Would path exist once moves, a list of (from, to), had been carried out?"""
+        # Trace the path back to where it is now, newest move first
+        for src, dst in reversed(moves):
+            if path == dst or dst in path.parents:
+                path = src / path.relative_to(dst)
+            elif path == src or src in path.parents:
+                return False
+        return os.path.lexists(path)
+
     def undo_last(self) -> bool:
         """Undo the last rename operation. Returns True if every file was reverted.
 
         Files that can't be reverted because something else now has the original
         name are left alone and stay in the history, so --undo can be repeated.
+        In dry-run mode the outcome is only reported.
         """
         if not self.history_file.exists():
             print(self._colorize("No history found", Colors.YELLOW))
@@ -550,25 +562,32 @@ class BulkRename:
             missing_count = 0
             blocked = []
             parked_names: Dict[str, str] = {}
+            previewed: List[Tuple[Path, Path]] = []  # stays empty in a real run
+            done = "Would revert" if self.dry_run else "Reverted"
             for op in reversed(operations):
                 old_path = Path(op['old'])
                 new_path = Path(op['new'])
 
-                if os.path.lexists(new_path):
-                    if self._is_occupied(new_path, old_path):
+                if self._exists_after(new_path, previewed):
+                    # Not on disk yet but exists after the previewed moves: taken as well
+                    if self._exists_after(old_path, previewed) and (
+                            self._is_occupied(new_path, old_path) or not os.path.lexists(old_path)):
                         blocked.append(op)
                         print(f"{self._colorize('✗', Colors.RED)} Not reverting {new_path.name}: "
                               f"{old_path} already exists")
                         continue
                     try:
-                        new_path.rename(old_path)
+                        if self.dry_run:
+                            previewed.append((new_path, old_path))
+                        else:
+                            new_path.rename(old_path)
                         if 'origin' in op:
                             # Now parked; the step that parked it finishes the job
                             parked_names[op['old']] = new_path.name
                             continue
                         success_count += 1
                         new_name = parked_names.get(op['new'], new_path.name)
-                        print(f"{self._colorize('✓', Colors.GREEN)} Reverted: {new_name} → {old_path.name}")
+                        print(f"{self._colorize('✓', Colors.GREEN)} {done}: {new_name} → {old_path.name}")
                     except Exception as e:
                         blocked.append(op)
                         print(f"{self._colorize('✗', Colors.RED)} Error reverting {new_path.name}: {e}")
@@ -579,6 +598,10 @@ class BulkRename:
                 else:
                     missing_count += 1
                     print(f"{self._colorize('⚠', Colors.YELLOW)} File not found: {new_path}")
+
+            if self.dry_run:
+                print(f"\n{self._colorize('DRY RUN MODE - No changes were made', Colors.BRIGHT_YELLOW)}")
+                return not blocked and not missing_count
 
             if blocked:
                 history.append({'timestamp': last_op['timestamp'], 'operations': blocked[::-1]})

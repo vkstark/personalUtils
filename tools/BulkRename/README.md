@@ -167,6 +167,9 @@ that rename is reported, left alone and kept in the history. Move the new file a
 and run `--undo` again. The history stores full paths, so undo works from any directory.
 
 ```bash
+# Preview an undo
+./bulk_rename.py --undo --dry-run
+
 # Undo last operation
 ./bulk_rename.py --undo
 
