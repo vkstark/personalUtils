@@ -595,5 +595,37 @@ class TestSessionList:
         ce.ChatEngine.clear_client_cache()
 
 
+class TestSymlinkedHistory:
+    def test_link_survives_and_real_file_is_updated(self, tmp_path):
+        (tmp_path / "Dropbox").mkdir()
+        real = tmp_path / "Dropbox" / "chat.json"
+        real.write_text(json.dumps({"messages": [{"role": "user", "content": "old"}]}))
+        link = tmp_path / "hist.json"
+        link.symlink_to(real)
+
+        conv = _conv(auto_save=True, history_file=str(link))
+        conv.add_message(role="user", content="new")
+        conv.add_message(role="user", content="newer")
+
+        assert link.is_symlink()
+        assert _saved(real) == ["old", "new", "newer"]
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["Dropbox", "hist.json"]
+
+    def test_damaged_real_file_is_set_aside_without_losing_the_link(self, tmp_path):
+        (tmp_path / "Dropbox").mkdir()
+        real = tmp_path / "Dropbox" / "chat.json"
+        real.write_text("{broken")
+        link = tmp_path / "hist.json"
+        link.symlink_to(real)
+
+        conv = _conv(auto_save=True, history_file=str(link))
+        conv.add_message(role="user", content="new")
+
+        assert link.is_symlink()
+        assert _saved(real) == ["new"]
+        (backup,) = [p for p in real.parent.iterdir() if p != real]
+        assert backup.read_text() == "{broken"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
