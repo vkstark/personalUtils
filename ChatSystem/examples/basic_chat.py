@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from ChatSystem.core.config import get_settings
 from ChatSystem.core.chat_engine import ChatEngine
+from ChatSystem.core.conversation import ConversationManager
 
 
 def main():
@@ -19,7 +20,9 @@ def main():
 
     # Initialize chat engine
     settings = get_settings()
-    chat_engine = ChatEngine(settings=settings)
+    # A throwaway conversation: don't load or add to the CLI's saved history
+    conversation = ConversationManager(model=settings.model_name, auto_save=False)
+    chat_engine = ChatEngine(settings=settings, conversation=conversation)
 
     # Simple conversation
     messages = [
