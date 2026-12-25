@@ -148,6 +148,15 @@ Remove specific patterns from filenames:
 ./bulk_rename.py replace -f "old" -r "new" -v *.txt
 ```
 
+**Conflicts** are worked out before anything is renamed, so a dry run shows exactly what
+the real run will do:
+
+- Files that take over each other's names are handled: shifting `f_001..f_003` to
+  `f_002..f_004`, or swapping two names, just works.
+- If two files would get the same name, the first gets it and the other is reported.
+- A file (or dangling symlink) that is not part of the batch is never overwritten.
+- With `--recursive --include-dirs`, contents are renamed before their directory.
+
 New names are filenames, not paths: a rename that would introduce a path separator
 (for example `--prefix "../"`) is refused, so files never leave their directory.
 

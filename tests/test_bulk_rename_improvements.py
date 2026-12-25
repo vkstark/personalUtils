@@ -9,6 +9,10 @@ from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from tools.BulkRename.bulk_rename import BulkRename, RenameMode
+
 SCRIPT = Path(__file__).parent.parent / "tools" / "BulkRename" / "bulk_rename.py"
 
 
@@ -204,3 +208,83 @@ class TestSeveralTargetsAreOneOperation:
         box.run("prefix", "--prefix", "x_", "sub", "./sub")
 
         assert set(box.files()) == {"sub/x_a.txt"}
+
+
+class TestConflictPlanning:
+    def test_renumbering_onto_names_in_the_same_batch(self, box):
+        for i in (1, 2, 3):
+            box.write(f"f_00{i}", str(i))
+
+        result = box.run("sequential", "-t", "f_{n}", "--start", "2", ".")
+
+        assert box.files() == {"f_002": "1", "f_003": "2", "f_004": "3"}
+        assert result.returncode == 0
+        box.run("--undo")
+        assert box.files() == {"f_001": "1", "f_002": "2", "f_003": "3"}
+
+    @pytest.fixture
+    def swapped(self, box):
+        """Three files that rotate names: 1 -> 2 -> 3 -> 1"""
+        for name in ("1", "2", "3"):
+            box.write(name)
+        renamer = BulkRename(colors=False)
+        renamer.history_file = box.history
+        rotation = {"1": "2", "2": "3", "3": "1"}
+        renamer._generate_new_name = lambda path, mode, **kwargs: rotation[path.name]
+        assert renamer.rename(str(box.work), RenameMode.REPLACE) == 3
+        return box
+
+    def test_cycle_goes_through_a_temporary_name(self, swapped):
+        assert swapped.files() == {"2": "1", "3": "2", "1": "3"}
+
+    def test_cycle_can_be_undone(self, swapped):
+        result = swapped.run("--undo")
+
+        assert swapped.files() == {"1": "1", "2": "2", "3": "3"}
+        assert "Reverting 3 file(s)" in result.stdout
+        assert ".tmp" not in result.stdout
+
+    def test_dry_run_reports_two_files_getting_the_same_name(self, box):
+        box.write("a b", "first")
+        box.write("ab ", "second")
+
+        preview = box.run("replace", "-f", " ", "--dry-run", ".")
+        assert "✗ ab  - Target already exists: ab" in preview.stdout
+        assert "Renamed: 1" in preview.stdout
+
+        box.run("replace", "-f", " ", ".")
+        assert box.files() == {"ab": "first", "ab ": "second"}
+
+    def test_dangling_symlink_is_not_overwritten(self, box):
+        box.write("a", "data")
+        try:
+            os.symlink("/nonexistent/target", box.work / "b")
+        except (OSError, NotImplementedError):
+            pytest.skip("cannot create symlinks here")
+
+        result = box.run("replace", "-f", "a", "-r", "b", "a")
+
+        assert os.readlink(box.work / "b") == "/nonexistent/target"
+        assert (box.work / "a").read_text() == "data"
+        assert "Target already exists" in result.stdout
+
+    def test_nested_directories_are_renamed_inside_out(self, box):
+        box.write("ABC/DEF/G.TXT", "g")
+
+        result = box.run("case", "-c", "lower", "-R", "--include-dirs", ".")
+
+        assert box.files() == {"abc/def/g.txt": "g"}
+        assert result.returncode == 0
+        box.run("--undo")
+        assert box.files() == {"ABC/DEF/G.TXT": "g"}
+
+    def test_unrelated_file_still_blocks_the_whole_chain(self, box):
+        box.write("x1", "one")
+        box.write("x12", "two")
+        box.write("x122", "three")
+        # Every "1" becomes "12": x1 -> x12 -> x122 -> x1222, but x1222 is a stranger
+        box.write("x1222", "stranger")
+
+        box.run("replace", "-f", "1", "-r", "12", "x1", "x12", "x122")
+
+        assert box.files() == {"x1": "one", "x12": "two", "x122": "three", "x1222": "stranger"}

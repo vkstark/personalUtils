@@ -13,7 +13,7 @@ import argparse
 import re
 import json
 from pathlib import Path
-from typing import List, Tuple, Optional, Union
+from typing import Dict, List, NamedTuple, Tuple, Optional, Union
 from datetime import datetime
 from enum import Enum
 
@@ -58,6 +58,13 @@ class RenameMode(Enum):
     SUFFIX = "suffix"
     EXTENSION = "extension"
     REMOVE = "remove"
+
+class RenameStep(NamedTuple):
+    """One filesystem rename. origin is the file's path before the operation."""
+    src: Path
+    dst: Path
+    origin: Path
+    parks: bool = False  # dst is a temporary name, a later step finishes the rename
 
 class BulkRename:
     """Batch file renaming utility"""
@@ -269,26 +276,105 @@ class BulkRename:
                 return True
         return True
 
-    def _rename_file(self, old_path: Path, new_name: str) -> Tuple[bool, str]:
-        """Rename a single file"""
-        new_path = old_path.parent / new_name
+    def _plan_steps(self, rename_plan: List[Tuple[Path, str]]
+                    ) -> Tuple[List[RenameStep], List[Tuple[Path, str]]]:
+        """Order the renames so that none overwrites another file.
 
-        # Check if target already exists
-        if new_path.exists() and new_path != old_path:
-            return False, f"Target already exists: {new_name}"
+        Returns the steps and the (path, reason) of files that can't be renamed. In a
+        chain (a->b, b->c) the last file moves first; a cycle (a->b, b->a) is opened by
+        parking one file under a temporary name. Nothing is changed here, so a dry
+        run reports the same conflicts as the real run.
+        """
+        steps: List[RenameStep] = []
+        errors: List[Tuple[Path, str]] = []
+
+        groups: Dict[str, List[Tuple[Path, str]]] = {}
+        for entry in rename_plan:
+            groups.setdefault(os.path.abspath(entry[0].parent), []).append(entry)
+
+        # Deepest first: renaming a directory would invalidate the paths of the
+        # entries inside it that are still to be renamed
+        for parent in sorted(groups, key=lambda p: len(Path(p).parts), reverse=True):
+            wanted_by: Dict[str, Path] = {}
+            new_names: Dict[str, str] = {}
+            for old_path, new_name in groups[parent]:
+                if new_name in wanted_by:
+                    errors.append((old_path, f"Target already exists: {new_name} "
+                                             f"(new name of {wanted_by[new_name].name})"))
+                else:
+                    wanted_by[new_name] = old_path
+                    new_names[old_path.name] = new_name
+
+            # Start at each file whose new name isn't held by another file of the
+            # batch, then continue with whoever wants the name it gives up
+            for start in list(wanted_by.values()):
+                if start.name not in new_names or new_names[start.name] in new_names:
+                    continue
+                free = not self._is_occupied(start, start.parent / new_names[start.name])
+                current: Optional[Path] = start
+                while current is not None:
+                    new_name = new_names.pop(current.name)
+                    if free:
+                        steps.append(RenameStep(current, current.parent / new_name, current))
+                    else:
+                        errors.append((current, f"Target already exists: {new_name}"))
+                    current = wanted_by.get(current.name)
+
+            # Everything left waits for each other
+            while new_names:
+                start = wanted_by[next(iter(new_names.values()))]
+                parked = self._temp_path(start)
+                steps.append(RenameStep(start, parked, start, parks=True))
+                last_name = new_names.pop(start.name)
+                current = wanted_by[start.name]
+                while current != start:
+                    steps.append(RenameStep(current, current.parent / new_names.pop(current.name), current))
+                    current = wanted_by[current.name]
+                steps.append(RenameStep(parked, start.parent / last_name, start))
+
+        return steps, errors
+
+    @staticmethod
+    def _temp_path(path: Path) -> Path:
+        """Get an unused name next to path"""
+        i = 0
+        while os.path.lexists(path.parent / f".bulk_rename_{os.getpid()}_{i}.tmp"):
+            i += 1
+        return path.parent / f".bulk_rename_{os.getpid()}_{i}.tmp"
+
+    def _run_step(self, step: RenameStep) -> Tuple[bool, str]:
+        """Perform one step and record it for undo"""
+        if self.dry_run:
+            return True, ""
+
+        # Check again: the directory may have changed since the plan was made
+        if self._is_occupied(step.src, step.dst):
+            return False, f"Target already exists: {step.dst.name}"
 
         try:
-            if not self.dry_run:
-                old_path.rename(new_path)
-                # Absolute: --undo may be run from another directory
-                self.current_operation.append({
-                    'old': os.path.abspath(old_path),
-                    'new': os.path.abspath(new_path),
-                    'timestamp': datetime.now().isoformat()
-                })
-            return True, ""
+            step.src.rename(step.dst)
         except Exception as e:
             return False, str(e)
+
+        # Absolute: --undo may be run from another directory
+        operation = {
+            'old': os.path.abspath(step.src),
+            'new': os.path.abspath(step.dst),
+            'timestamp': datetime.now().isoformat()
+        }
+        if step.parks:
+            operation['parks'] = True
+        elif step.src != step.origin:
+            operation['origin'] = os.path.abspath(step.origin)
+        self.current_operation.append(operation)
+        return True, ""
+
+    def _unpark(self, step: RenameStep):
+        """Give a parked file its original name back after its last step failed"""
+        if os.path.lexists(step.src) and not os.path.lexists(step.origin):
+            step.src.rename(step.origin)
+            parked = os.path.abspath(step.src)
+            self.current_operation = [op for op in self.current_operation if op['new'] != parked]
 
     def rename(self, path: Union[str, List[str]], mode: RenameMode,
                pattern: Optional[str] = None, **kwargs) -> int:
@@ -343,16 +429,26 @@ class BulkRename:
         # Perform renames
         print(f"\n{self._colorize('Renaming files...', Colors.BRIGHT_CYAN + Colors.BOLD)}")
 
-        for old_path, new_name in rename_plan:
-            success, error = self._rename_file(old_path, new_name)
+        steps, conflicts = self._plan_steps(rename_plan)
+        for old_path, error in conflicts:
+            self._report_error(old_path, error)
 
+        for step in steps:
+            success, error = self._run_step(step)
+            old_path, new_name = step.origin, step.dst.name
+
+            if success and step.parks:
+                continue
             if success:
                 self.stats['renamed'] += 1
                 status = self._colorize("✓", Colors.BRIGHT_GREEN)
                 if self.verbose or self.dry_run:
                     print(f"{status} {old_path.name} → {self._colorize(new_name, Colors.GREEN)}")
             else:
-                self._report_error(old_path, error)
+                if step.src != step.origin:
+                    self._unpark(step)
+                if not step.parks:
+                    self._report_error(old_path, error)
 
         # Save history
         if not self.dry_run and self.backup and self.current_operation:
@@ -420,6 +516,11 @@ class BulkRename:
             if self.verbose:
                 print(f"Warning: Could not save history: {e}")
 
+    @staticmethod
+    def _count_files(operations: List[dict]) -> int:
+        """Number of files behind the recorded steps (a parked file has two)"""
+        return sum(1 for op in operations if 'origin' not in op)
+
     def undo_last(self) -> bool:
         """Undo the last rename operation. Returns True if every file was reverted.
 
@@ -443,11 +544,12 @@ class BulkRename:
             operations = last_op['operations']
 
             print(f"{self._colorize('Undoing operation from', Colors.BRIGHT_CYAN)} {last_op['timestamp']}")
-            print(f"Reverting {len(operations)} file(s)...")
+            print(f"Reverting {self._count_files(operations)} file(s)...")
 
             success_count = 0
             missing_count = 0
             blocked = []
+            parked_names: Dict[str, str] = {}
             for op in reversed(operations):
                 old_path = Path(op['old'])
                 new_path = Path(op['new'])
@@ -460,11 +562,20 @@ class BulkRename:
                         continue
                     try:
                         new_path.rename(old_path)
+                        if 'origin' in op:
+                            # Now parked; the step that parked it finishes the job
+                            parked_names[op['old']] = new_path.name
+                            continue
                         success_count += 1
-                        print(f"{self._colorize('✓', Colors.GREEN)} Reverted: {new_path.name} → {old_path.name}")
+                        new_name = parked_names.get(op['new'], new_path.name)
+                        print(f"{self._colorize('✓', Colors.GREEN)} Reverted: {new_name} → {old_path.name}")
                     except Exception as e:
                         blocked.append(op)
                         print(f"{self._colorize('✗', Colors.RED)} Error reverting {new_path.name}: {e}")
+                elif blocked:
+                    # Probably inside a directory, or behind a file, that is blocked
+                    blocked.append(op)
+                    print(f"{self._colorize('✗', Colors.RED)} Not reverting {new_path.name}: not found yet")
                 else:
                     missing_count += 1
                     print(f"{self._colorize('⚠', Colors.YELLOW)} File not found: {new_path}")
@@ -505,13 +616,14 @@ class BulkRename:
 
             for i, op in enumerate(reversed(history), 1):
                 timestamp = op['timestamp']
-                count = len(op['operations'])
+                count = self._count_files(op['operations'])
                 print(f"{i}. {self._colorize(timestamp, Colors.CYAN)} - {count} file(s)")
 
                 if self.verbose and count > 0:
                     # Show first few operations
-                    for j, rename_op in enumerate(op['operations'][:3]):
-                        old_name = Path(rename_op['old']).name
+                    shown = [o for o in op['operations'] if not o.get('parks')]
+                    for rename_op in shown[:3]:
+                        old_name = Path(rename_op.get('origin', rename_op['old'])).name
                         new_name = Path(rename_op['new']).name
                         print(f"   {old_name} → {new_name}")
                     if count > 3:
