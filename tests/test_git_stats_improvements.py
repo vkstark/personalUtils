@@ -229,3 +229,15 @@ class TestSubdirectory:
 
         assert field(result, "Lines Added") == "+2"
         assert ". top.txt" in result.stdout and ". sub/mine.txt" in result.stdout
+
+
+class TestUndecodableHistory:
+    def test_one_legacy_encoded_author_does_not_stop_the_analysis(self, repo):
+        commit(repo, {"a.txt": "1\n"})
+        raw_commit(repo, author=b"Jos\xe9")
+
+        result = run(repo, "--contributors", "5")
+
+        assert result.returncode == 0, result.stderr
+        assert field(result, "Total Commits") == "1"
+        assert "Jos\ufffd" in result.stdout

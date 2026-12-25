@@ -146,11 +146,13 @@ class GitStats:
 
     def _run_git_command(self, args: List[str]) -> str:
         """Run a git command and return its output; raise RuntimeError if it fails"""
+        # Names and paths can hold any bytes: show undecodable ones as U+FFFD
         result = subprocess.run(
             ['git'] + _GIT_HARDENING + args,
             cwd=self.repo_path,
             capture_output=True,
-            text=True,
+            encoding='utf-8',
+            errors='replace',
             env={**os.environ, **_GIT_ENV}
         )
         if result.returncode != 0:
@@ -176,6 +178,7 @@ class GitStats:
             'log',
             '--all',
             '-z',
+            '--encoding=UTF-8',
             '--pretty=format:%H%x00%an%x00%ae%x00%at%x00%s%x00',
             '--numstat'
         ])
