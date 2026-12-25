@@ -207,3 +207,26 @@ class TestBinaryFiles:
             "UTF-16 text is shown as UTF-8; patch cannot apply this diff",
             "--- old", "+++ new", "@@ -1 +1 @@", "-one", "+two",
         ]
+
+
+class TestStatisticsDescribeTheFiles:
+    OLD = "".join(f"line {i}\n" for i in range(100))
+
+    @staticmethod
+    def stats(result):
+        lines = result.stdout.split("Comparison Statistics")[1].splitlines()[2:]
+        return {label: int(value) for label, value in (line.split(" lines: ") for line in lines if " lines: " in line)}
+
+    def test_same_numbers_in_every_mode(self, diff):
+        new = self.OLD.replace("line 50\n", "changed\n").replace("line 80\n", "") + "one\ntwo\n"
+        for mode in ("unified", "context", "side_by_side", "minimal"):
+            stats = self.stats(diff(self.OLD, new, "-s", "-m", mode))
+            assert stats == {"Added": 2, "Deleted": 1, "Modified": 1, "Unchanged": 98}, mode
+
+    @pytest.mark.parametrize("mode", ["unified", "context", "side_by_side", "minimal"])
+    def test_numbers_add_up_to_the_file_lengths(self, diff, mode):
+        """2 lines replaced by 5: 2 modified and 3 added, not 5 modified"""
+        new = self.OLD.replace("line 50\nline 51\n", "a\nb\nc\nd\ne\n")
+        stats = self.stats(diff(self.OLD, new, "-s", "-m", mode))
+        assert stats["Unchanged"] + stats["Modified"] + stats["Deleted"] == 100
+        assert stats["Unchanged"] + stats["Modified"] + stats["Added"] == 103
