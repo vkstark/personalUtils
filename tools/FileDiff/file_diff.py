@@ -644,6 +644,12 @@ Examples:
                 print(f"{differ._colorize('✗', Colors.BRIGHT_RED)} Files are different")
                 sys.exit(1)
 
+        # Saving must not destroy what is being compared
+        if args.output and os.path.exists(args.output):
+            for source in (args.file1, args.file2):
+                if os.path.exists(source) and os.path.samefile(args.output, source):
+                    raise ValueError(f"Output file {args.output} is one of the compared files")
+
         # Map mode string to enum
         mode_map = {
             'unified': DiffMode.UNIFIED,

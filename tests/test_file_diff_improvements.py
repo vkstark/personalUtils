@@ -152,3 +152,16 @@ class TestUnifiedDiffIsAValidPatch:
     def test_user_is_told_when_the_output_is_not_a_patch(self, diff):
         assert "use -o to get a patch" in diff(b"caf\xe9\n", b"th\xe9\n").stdout
         assert "patch cannot apply it" in diff("a\n\nb\n", "a\n\nc\n", "-b", "-o", "c.patch").stderr
+
+
+class TestOutputNeverOverwritesAnInput:
+    @pytest.mark.parametrize("target", ["old", "new", "link"])
+    def test_output_naming_an_input_is_refused(self, diff, tmp_path, target):
+        (tmp_path / "link").symlink_to("new")
+
+        result = diff("precious 1\n", "precious 2\n", "-o", target)
+
+        assert result.returncode == 2
+        assert "one of the compared files" in result.stderr
+        assert (tmp_path / "old").read_text() == "precious 1\n"
+        assert (tmp_path / "new").read_text() == "precious 2\n"
