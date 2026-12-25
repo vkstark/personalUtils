@@ -42,6 +42,10 @@ class ChatCLI:
         self.settings = settings or get_settings()
         self.console = Console()
         self.cli_config = self.settings.get_cli_config()
+        # Saving needs both auto_save_history switches on (cli: here,
+        # conversation: in ChatEngine), so turning off either one is enough to
+        # keep a chat off the disk.
+        self.save_history = self.cli_config["auto_save_history"]
 
         # Initialize tools: sandbox path args to the working directory and apply
         # the configured per-tool timeout (full security hardening).
@@ -408,6 +412,17 @@ Type your message or try these commands:
 
         Pass `conversation` to keep using an existing one instead.
         """
+        if conversation is None and not self.save_history:
+            conv_cfg = self.settings.get_conversation_config()
+            conversation = ConversationManager(
+                model=self.settings.model_name,
+                max_tokens=conv_cfg["max_tokens_default"],
+                auto_save=False,
+                history_file=history_file or self.settings.history_file,
+                auto_summarize_enabled=conv_cfg["auto_summarize_enabled"],
+                summarize_threshold=conv_cfg["summarize_threshold"],
+                summarize_target_ratio=conv_cfg["summarize_target_ratio"],
+            )
         engine = ChatEngine(
             settings=self.settings, conversation=conversation, history_file=history_file
         )
@@ -489,7 +504,8 @@ Type your message or try these commands:
         # nothing is loaded or written, so activation would silently no-op.
         if sub in ("new", "switch") and not self.conversation.auto_save:
             self.console.print(
-                "[red]Sessions require auto-save.[/red] Enable conversation.auto_save_history in config.yaml"
+                "[red]Sessions require auto-save.[/red] Enable auto_save_history "
+                "under both conversation: and cli: in config.yaml"
             )
             return
 

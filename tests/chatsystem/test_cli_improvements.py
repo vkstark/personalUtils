@@ -278,3 +278,24 @@ class TestFailedAgentSwitch:
         assert "Error switching agent" in output(cli)
         assert "still here" in output(cli)
         assert sum(c.startswith("[Agent Persona: task_executor]") for c in contents(cli)) == 1
+
+
+class TestCliAutoSaveSetting:
+    """`cli: auto_save_history: false` keeps chats off the disk."""
+
+    def test_nothing_is_written_when_turned_off(self, env, type_in):
+        cli = env.build({"cli": {"auto_save_history": False}})
+        type_in("my salary is 12345", "/agent teacher", "and my bonus 678")
+
+        cli.run()
+
+        assert "my salary is 12345" in contents(cli)
+        assert [p for p in env.home.rglob("*") if p.is_file()] == []
+
+    def test_saved_by_default(self, env, type_in):
+        cli = env.build()
+        type_in("remember me")
+
+        cli.run()
+
+        assert "remember me" in env.history.read_text(encoding="utf-8")
