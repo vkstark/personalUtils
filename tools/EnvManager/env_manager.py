@@ -13,7 +13,7 @@ import argparse
 import re
 import shutil
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 # Color codes for terminal output
 class Colors:
@@ -36,6 +36,21 @@ class Colors:
     BRIGHT_BLUE = '\033[94m'
     BRIGHT_CYAN = '\033[96m'
 
+class EnvEntry(NamedTuple):
+    """One assignment from a .env file"""
+    key: str
+    value: str       # decoded value
+    assignment: str  # source text to write back, quoting and `export` intact
+
+
+_ASSIGNMENT_RE = re.compile(r'(export\s+)?([A-Z_][A-Z0-9_]*)\s*=(.*)', re.IGNORECASE)
+
+# A complete quoted value, which may span lines
+_QUOTED_RES = {
+    '"': re.compile(r'"((?:\\.|[^"\\])*)"[ \t]*(?=\n|\Z)', re.DOTALL),
+    "'": re.compile(r"'([^']*)'[ \t]*(?=\n|\Z)"),
+}
+
 class EnvManager:
     """Manage .env files"""
 
@@ -56,62 +71,105 @@ class EnvManager:
 
     def parse_env_file(self, filepath: str) -> Dict[str, str]:
         """Parse .env file and return variables"""
-        variables = {}
+        return {entry.key: entry.value for entry in self._read_entries(filepath)}
 
+    def _read_entries(self, filepath: str) -> List[EnvEntry]:
+        """Parse .env file into its assignments"""
         try:
             with open(filepath, 'r', encoding='utf-8-sig') as f:  # -sig: skip a BOM
-                for line_num, line in enumerate(f, 1):
-                    line = line.strip()
-
-                    # Skip empty lines and comments
-                    if not line or line.startswith('#'):
-                        continue
-
-                    # Parse KEY=VALUE or export KEY=VALUE
-                    match = re.match(r'^(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=\s*(.*)$', line, re.IGNORECASE)
-                    if match:
-                        key, value = match.groups()
-
-                        # Remove quotes if present
-                        value = value.strip()
-                        if (value.startswith('"') and value.endswith('"')) or \
-                           (value.startswith("'") and value.endswith("'")):
-                            value = value[1:-1]
-
-                        variables[key] = value
-                    elif self.verbose:
-                        print(f"Warning: Invalid line {line_num}: {line}", file=sys.stderr)
-
+                lines = f.read().split('\n')
         except FileNotFoundError:
             raise ValueError(f"File not found: {filepath}")
         except Exception as e:
             raise ValueError(f"Error reading {filepath}: {e}")
 
-        return variables
+        entries = []
+        index = 0
+        while index < len(lines):
+            line = lines[index].lstrip()
+            index += 1
+
+            # Skip empty lines and comments
+            if not line or line.startswith('#'):
+                continue
+
+            match = _ASSIGNMENT_RE.match(line)
+            if not match:
+                if self.verbose:
+                    print(f"Warning: Invalid line {index}: {line}", file=sys.stderr)
+                continue
+
+            export, key, raw = match.groups()
+            value, source, extra_lines = self._parse_value(raw, lines, index)
+            index += extra_lines
+            entries.append(EnvEntry(key, value, f"{'export ' if export else ''}{key}={source}"))
+
+        return entries
+
+    def _parse_value(self, raw: str, lines: List[str], next_line: int) -> Tuple[str, str, int]:
+        """Decode the text after '='.
+
+        Returns the value, the text to write back, and how many lines (from
+        next_line on) a multi-line quoted value consumed.
+        """
+        text = raw.strip()
+        quote = text[:1]
+
+        if quote in _QUOTED_RES:
+            pattern = _QUOTED_RES[quote]
+            match = pattern.match(text)
+            if not match:
+                match = pattern.match('\n'.join([raw.lstrip()] + lines[next_line:]))
+            if match:
+                value = match.group(1)
+                if quote == '"':
+                    value = re.sub(r'\\(["\\])', r'\1', value)
+                return value, match.group(0).rstrip(), match.group(0).count('\n')
+
+            # Unescaped inner quotes, e.g. "say "hi"": strip only the outer pair
+            if len(text) > 1 and text.endswith(quote):
+                value = text[1:-1]
+                return value, self._format_value(value), 0
+
+        # Unquoted: add quotes around spaces only if that leaves the value as it is
+        source = text
+        if re.search(r'\s', text) and not re.search(r'["\\]', text):
+            source = f'"{text}"'
+        return text, source, 0
+
+    def _format_value(self, value: str) -> str:
+        """Quote a value, if needed, so that it reads back unchanged"""
+        if not re.search(r'[\s"\'\\#$`]', value):
+            return value
+        if not re.search(r'["\\$`]', value):
+            return f'"{value}"'
+        if "'" not in value:
+            return f"'{value}'"  # single quotes: everything inside is literal
+        escaped = value.replace('\\', '\\\\').replace('"', '\\"')
+        return f'"{escaped}"'
 
     def write_env_file(self, filepath: str, variables: Dict[str, str],
                        comments: Optional[Dict[str, str]] = None):
         """Write variables to .env file"""
+        lines = []
+        for key, value in sorted(variables.items()):
+            # Add comment if provided
+            if comments and key in comments:
+                lines.append(f"# {comments[key]}")
+            lines.append(f"{key}={self._format_value(value)}")
+
+        self._write_lines(filepath, lines, len(variables))
+
+    def _write_lines(self, filepath: str, lines: List[str], count: int):
+        """Write lines holding count variables to a file"""
         try:
             with open(filepath, 'w', encoding='utf-8') as f:
-                for key in sorted(variables.keys()):
-                    value = variables[key]
-
-                    # Add comment if provided
-                    if comments and key in comments:
-                        f.write(f"# {comments[key]}\n")
-
-                    # Quote value if it contains spaces
-                    if ' ' in value or '\t' in value:
-                        value = f'"{value}"'
-
-                    f.write(f"{key}={value}\n")
-
-            if self.verbose:
-                print(f"Wrote {len(variables)} variables to {filepath}")
-
+                f.writelines(f"{line}\n" for line in lines)
         except Exception as e:
             raise ValueError(f"Error writing {filepath}: {e}")
+
+        if self.verbose:
+            print(f"Wrote {count} variables to {filepath}")
 
     def compare(self, file1: str, file2: str) -> Dict[str, any]:
         """Compare two .env files"""
@@ -161,18 +219,18 @@ class EnvManager:
     def merge(self, *files: str, output: Optional[str] = None,
               priority: str = 'last') -> Dict[str, str]:
         """Merge multiple .env files"""
-        merged = {}
+        merged: Dict[str, EnvEntry] = {}
 
         file_list = list(files) if priority == 'last' else list(reversed(files))
 
         for filepath in file_list:
-            variables = self.parse_env_file(filepath)
-            merged.update(variables)
+            merged.update((entry.key, entry) for entry in self._read_entries(filepath))
 
         if output:
-            self.write_env_file(output, merged)
+            lines = [entry.assignment for _, entry in sorted(merged.items())]
+            self._write_lines(output, lines, len(merged))
 
-        return merged
+        return {key: entry.value for key, entry in merged.items()}
 
     def create_template(self, filepath: str, output: str,
                        remove_values: bool = True, add_comments: bool = True):
@@ -180,34 +238,31 @@ class EnvManager:
         if os.path.exists(output) and os.path.samefile(filepath, output):
             raise ValueError(f"Template output would overwrite its input: {filepath}")
 
-        variables = self.parse_env_file(filepath)
+        variables = {entry.key: entry for entry in self._read_entries(filepath)}
 
-        template_vars = {}
-        comments = {}
-
-        for key, value in variables.items():
-            if remove_values:
-                # Keep structure but remove actual values
-                if value:
-                    template_vars[key] = ""
-                    if add_comments:
-                        # Detect value type for comment
-                        if value.isdigit():
-                            comments[key] = "Integer value"
-                        elif value in ('true', 'false', 'True', 'False'):
-                            comments[key] = "Boolean value"
-                        elif value.startswith('http'):
-                            comments[key] = "URL"
-                        else:
-                            comments[key] = "String value"
+        lines = []
+        for key, entry in sorted(variables.items()):
+            value = entry.value
+            comment = None
+            if not remove_values:
+                comment = "Required"
+            elif value:
+                # Detect value type for comment
+                if value.isdigit():
+                    comment = "Integer value"
+                elif value in ('true', 'false', 'True', 'False'):
+                    comment = "Boolean value"
+                elif value.startswith('http'):
+                    comment = "URL"
                 else:
-                    template_vars[key] = ""
-            else:
-                template_vars[key] = value
-                if add_comments:
-                    comments[key] = "Required"
+                    comment = "String value"
 
-        self.write_env_file(output, template_vars, comments if add_comments else None)
+            if add_comments and comment:
+                lines.append(f"# {comment}")
+            # Keep structure but remove actual values, unless asked to keep them
+            lines.append(f"{key}=" if remove_values else entry.assignment)
+
+        self._write_lines(output, lines, len(variables))
 
     def switch(self, env_file: str, target: str = '.env', backup: bool = True):
         """Switch to a different .env file"""

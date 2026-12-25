@@ -69,3 +69,42 @@ class TestEveryVariableIsRead:
 
         assert run(temp_dir, "merge", "base", "-o", "out").returncode == 0
         assert "API_KEY=abc" in (temp_dir / "out").read_text()
+
+
+class TestQuotedValues:
+    def test_merge_keeps_source_quoting(self, temp_dir):
+        lines = ["CONF='{\"a\": 1}'", "GREETING=\"say \\\"hi\\\"\"", "PASSWORD='pa$$word#1'",
+                 "export SHARED=1", "URL=http://${HOST}/x"]
+        (temp_dir / "base").write_text("\n".join(lines) + "\n")
+
+        assert run(temp_dir, "merge", "base", "-o", "out").returncode == 0
+        assert sorted((temp_dir / "out").read_text().splitlines()) == sorted(lines)
+
+    def test_multiline_value(self, temp_dir):
+        pem = "-----BEGIN KEY-----\nMIIabc=\n-----END KEY-----"
+        (temp_dir / "base").write_text(f'KEY="{pem}"\nPORT=1\n')
+
+        assert parse(temp_dir / "base") == {"KEY": pem, "PORT": "1"}
+        assert run(temp_dir, "merge", "base", "-o", "out").returncode == 0
+        assert parse(temp_dir / "out") == {"KEY": pem, "PORT": "1"}
+
+    def test_escaped_quotes_are_decoded(self, temp_dir):
+        env = temp_dir / ".env"
+        env.write_text(r'''A="say \"hi\""
+B="C:\\dir"
+C='raw \"'
+D="line\nbreak"
+E="unclosed
+F="inner "quotes" kept"
+''')
+
+        assert parse(env) == {"A": 'say "hi"', "B": r"C:\dir", "C": r'raw \"',
+                              "D": r"line\nbreak", "E": '"unclosed', "F": 'inner "quotes" kept'}
+
+    def test_written_values_read_back(self, temp_dir):
+        values = {"A": 'say "hi"', "B": "it's", "C": "both ' and \" \\", "D": "two\nlines",
+                  "E": "#fff", "F": " padded ", "G": "", "H": "trailing\\", "I": "$HOME `x`"}
+
+        EnvManager(colors=False).write_env_file(str(temp_dir / "out"), values)
+
+        assert parse(temp_dir / "out") == values
