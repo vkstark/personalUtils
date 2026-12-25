@@ -125,3 +125,24 @@ class TestNewNamesStayInTheDirectory:
         assert box.files() == {"photos/2024-trip.jpg": "pixels"}
         assert "path separator" in result.stdout
         assert result.returncode == 1
+
+
+class TestVersionControlMetadata:
+    def test_recursive_rename_leaves_git_metadata_alone(self, box):
+        box.write("Main.PY")
+        box.write(".git/HEAD", "ref: refs/heads/main")
+        box.write("vendor/lib/.git/refs/heads/Feature", "abc")
+
+        result = box.run("case", "-c", "lower", "-R", ".")
+
+        assert set(box.files()) == {
+            "main.py", ".git/HEAD", "vendor/lib/.git/refs/heads/Feature"}
+        assert result.returncode == 0
+
+    def test_git_directory_itself_is_not_renamed(self, box):
+        box.write(".git/HEAD")
+        (box.work / "src").mkdir()
+
+        box.run("prefix", "--prefix", "old_", "--include-dirs", ".")
+
+        assert sorted(p.name for p in box.work.iterdir()) == [".git", "old_src"]

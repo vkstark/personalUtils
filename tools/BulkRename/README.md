@@ -125,6 +125,8 @@ Remove specific patterns from filenames:
 # Recursive processing
 ./bulk_rename.py replace -f "old" -r "new" -R /path/to/dir
 
+# (.git, .hg and .svn are always skipped, renaming files in them breaks the repository)
+
 # Include directories too
 ./bulk_rename.py case -c lower --include-dirs /path/to/dir
 

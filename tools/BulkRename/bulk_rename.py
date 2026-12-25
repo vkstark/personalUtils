@@ -62,6 +62,10 @@ class RenameMode(Enum):
 class BulkRename:
     """Batch file renaming utility"""
 
+    # Version-control metadata is never renamed when a directory is scanned:
+    # changing any name in there (e.g. .git/HEAD -> head) breaks the repository
+    PROTECTED_NAMES = {'.git', '.hg', '.svn'}
+
     def __init__(self,
                  dry_run: bool = False,
                  interactive: bool = False,
@@ -124,6 +128,9 @@ class BulkRename:
         # Filter based on options
         result = []
         for f in files:
+            # Relative parts only, so a target given explicitly is still honored
+            if self.PROTECTED_NAMES.intersection(f.relative_to(path_obj).parts):
+                continue
             if f.is_file():
                 result.append(f)
             elif f.is_dir() and self.include_dirs:
