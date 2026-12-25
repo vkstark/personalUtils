@@ -96,3 +96,15 @@ class TestUndoNeverOverwrites:
         (box.work / "b.txt").unlink()
 
         assert box.run("--undo").returncode == 1
+
+
+class TestUndoFromAnotherDirectory:
+    def test_undo_reverts_the_renamed_file_and_not_a_namesake(self, box):
+        box.write("project/draft.txt", "mine")
+        box.run("replace", "-f", "draft", "-r", "final", "draft.txt", cwd=box.work / "project")
+        box.write("other/final.txt", "unrelated")
+
+        result = box.run("--undo", cwd=box.work / "other")
+
+        assert box.files() == {"project/draft.txt": "mine", "other/final.txt": "unrelated"}
+        assert result.returncode == 0

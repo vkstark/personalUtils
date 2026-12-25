@@ -247,9 +247,10 @@ class BulkRename:
         try:
             if not self.dry_run:
                 old_path.rename(new_path)
+                # Absolute: --undo may be run from another directory
                 self.current_operation.append({
-                    'old': str(old_path),
-                    'new': str(new_path),
+                    'old': os.path.abspath(old_path),
+                    'new': os.path.abspath(new_path),
                     'timestamp': datetime.now().isoformat()
                 })
             return True, ""
