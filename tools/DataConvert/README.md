@@ -114,6 +114,9 @@ Requires data to be a list of dictionaries:
 ./data_convert.py users.json users.csv
 ```
 
+Rows may have different keys: every key becomes a column, and cells a row does not
+have are left empty.
+
 ### CSV → JSON/YAML
 Automatically converts to list of dictionaries:
 ```bash

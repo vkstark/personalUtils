@@ -196,16 +196,16 @@ class DataConverter:
         if not data:
             return ""
 
-        # Handle list of dicts
-        if isinstance(data[0], dict):
-            output = StringIO()
-            fieldnames = data[0].keys()
-            writer = csv.DictWriter(output, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(data)
-            return output.getvalue()
-        else:
+        if not all(isinstance(row, dict) for row in data):
             raise ValueError("CSV conversion requires a list of dictionaries")
+
+        # Rows may have different keys: use all of them, in order of appearance
+        fieldnames = list(dict.fromkeys(key for row in data for key in row))
+        output = StringIO()
+        writer = csv.DictWriter(output, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(data)
+        return output.getvalue()
 
     # XML handlers
     def _parse_xml(self, content: str) -> Dict:
