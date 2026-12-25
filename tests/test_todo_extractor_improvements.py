@@ -65,3 +65,42 @@ class TestExitCodes:
         assert result.returncode == 2
         assert "loop.py" in result.stderr
         assert "Files Scanned: 1" in result.stdout
+
+
+class TestOnlyCommentsAreSearched:
+    """Code that merely contains a word like "todo" or "note" is not a TODO comment."""
+
+    @staticmethod
+    def found(tmp_path, name, content):
+        path = tmp_path / name
+        path.write_text(content, encoding="utf-8")
+        return [(t.tag, t.text) for t in scan(path)]
+
+    @pytest.mark.parametrize("name, content", [
+        ("a.py", 'todo = load()\nfor note in todo: print(note)\nbug.fix(1)\nurl = "/todo/list"\n'
+                 's = "# TODO: not a comment"\n'),
+        ("a.js", "const todo = {};\nfetch('http://host/todo/list');\nlog(`// TODO: ${todo.x}`);\n"),
+        ("a.html", '<p>My todo list</p>\n<a href="http://host/todo/1">note taking</a>\n'),
+        ("a.json", '{"note": "see below", "todo": 3}\n'),
+        ("a.css", ".todo .note { color: red }\n"),
+        ("a.sh", 'todo="$1"; echo "$# todo left"\n'),
+    ])
+    def test_code_and_strings_are_not_reported(self, tmp_path, name, content):
+        assert self.found(tmp_path, name, content) == []
+
+    @pytest.mark.parametrize("name, content, expected", [
+        ("a.py", 'todo = "#"  # TODO: after string\n"""\nFIXME: in docstring\n"""\nbug = 1\n',
+         [("TODO", "after string"), ("FIXME", "in docstring")]),
+        ("a.js", "/* TODO: one */ note(); /* FIXME: two */\n/*\n * HACK: three\n */ let todo = 1;\n"
+                 "x.replace(/\"/g, '') // TODO: four\n",
+         [("TODO", "one"), ("FIXME", "two"), ("HACK", "three"), ("TODO", "four")]),
+        ("a.html", "<p>don't note</p> <!-- TODO: five --> <p>can't note</p>\n",
+         [("TODO", "five")]),
+        ("a.rs", "fn todo<'a>(x: &'a str) {} // TODO: six\n", [("TODO", "six")]),
+        ("a.sh", "echo don\\'t note  # TODO: seven\n", [("TODO", "seven")]),
+        ("a.yaml", "note: it's here # TODO: eight\n", [("TODO", "eight")]),
+        ("a.rb", "note = 1\n=begin\nTODO: nine\n=end\ntodo = 2\n", [("TODO", "nine")]),
+        ("a.scss", "$todo: 1; // TODO: ten\n", [("TODO", "ten")]),
+    ])
+    def test_comments_are_still_found_next_to_code(self, tmp_path, name, content, expected):
+        assert self.found(tmp_path, name, content) == expected

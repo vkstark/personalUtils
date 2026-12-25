@@ -124,6 +124,13 @@ ln -s $(pwd)/todo_extractor.py ~/bin/todoextract
 # FIXME(alice)[P3]: Security vulnerability - patch ASAP
 ```
 
+### What Is Searched
+Only comments are searched: a variable called `todo`, a `/todo/list` URL or the string
+`"TODO: x"` is not reported. This covers all file types scanned by default, including
+several-line comments (`/* */`, `<!-- -->`, `=begin`/`=end`) and Python docstrings.
+`.md` and `.txt` files, and files whose type isn't listed under
+[Supported File Types](#supported-file-types), are searched in full.
+
 ## Priority Levels
 
 ### Automatic Priorities
