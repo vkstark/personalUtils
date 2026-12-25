@@ -25,7 +25,7 @@ Organize, search, and manage your code snippets with tags, fuzzy search, and eas
 - **Persistent Storage**
   - JSON-based storage (~/.snippets.json)
   - Custom storage location support
-  - Automatic backups on modification
+  - Automatic backup of the previous version on modification (~/.snippets.json.bak)
 
 ## Installation
 
@@ -348,6 +348,15 @@ Snippets are stored in JSON format (`~/.snippets.json`):
 If the file can't be read in full (invalid JSON, an incomplete entry, a repeated ID), every
 command stops with exit code 1, names the problem and leaves the file unchanged, so you can
 repair it by hand.
+
+### Backup
+
+Every add, update and delete replaces the file atomically and first copies the previous
+version to `<storage file>.bak`. To undo the last change:
+
+```bash
+cp ~/.snippets.json.bak ~/.snippets.json
+```
 
 ## Tips
 

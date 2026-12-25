@@ -12,6 +12,7 @@ import sys
 import argparse
 import json
 import re
+import tempfile
 from pathlib import Path
 from typing import List, Dict, Optional, Any
 from datetime import datetime
@@ -135,26 +136,54 @@ class SnippetManager:
         self.snippets = snippets
 
     def _save(self):
-        """Save snippets to storage"""
+        """Save snippets to storage, keeping the previous version as a .bak file"""
         try:
             data = [snippet.to_dict() for snippet in self.snippets.values()]
+            # Encode everything before touching the store, so text that can't be
+            # encoded doesn't leave a half-written file behind
+            payload = json.dumps(data, indent=2, ensure_ascii=False).encode('utf-8')
 
             # Create parent directory if it doesn't exist
             self.storage_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Snippets can hold tokens/keys; write 0600 like the toolkit's other
-            # at-rest files (API history, conversation history) rather than the
-            # umask default, so stored secrets aren't world-readable. The chmod
-            # also tightens a pre-existing store left loose by an older version.
-            fd = os.open(self.storage_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.chmod(self.storage_path, 0o600)
-            except OSError:
-                pass
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
+            # Write through a symlinked store rather than replacing the link
+            target = Path(os.path.realpath(self.storage_path))
+            if target.exists():
+                try:
+                    self._write_private(Path(f"{target}.bak"), target.read_bytes())
+                except OSError as e:
+                    print(f"Warning: Could not write backup: {e}", file=sys.stderr)
+
+            self._write_private(target, payload)
         except Exception as e:
             print(f"Error: Could not save snippets: {e}", file=sys.stderr)
+            raise
+
+    @staticmethod
+    def _write_private(path: Path, payload: bytes):
+        """Atomically replace path with payload
+
+        Snippets can hold tokens/keys; the result is 0600 like the toolkit's other
+        at-rest files (API history, conversation history) rather than the umask
+        default, so stored secrets aren't world-readable. This also tightens a
+        pre-existing store left loose by an older version.
+        """
+        try:
+            fd, tmp_path = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        except PermissionError:
+            # Writable file in a read-only directory: it can only be rewritten in place
+            with open(path, 'wb') as f:
+                f.write(payload)
+            return
+
+        try:
+            with os.fdopen(fd, 'wb') as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, path)
+        except BaseException:
+            os.unlink(tmp_path)
             raise
 
     def _generate_id(self, title: str) -> str:
