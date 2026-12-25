@@ -305,3 +305,13 @@ class TestGlobals:
         ))[1]
         assert info["constants"] == ["LIMIT", "A"]
         assert sorted(info["global_variables"]) == ["b", "rest", "total"]
+
+
+class TestRelativeImports:
+    def test_relative_imports_keep_their_level(self, tmp_path):
+        source = "from . import helpers\nfrom ..models import User\nfrom os import path\n"
+        info = analyze(tmp_path, source)[1]
+        assert [i["module"] for i in info["imports"]] == [".", "..models", "os"]
+        out = run(tmp_path / "sample.py", "--format", "markdown").stdout.decode("utf-8")
+        assert "`from . import helpers`" in out
+        assert "`from ..models import User`" in out

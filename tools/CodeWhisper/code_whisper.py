@@ -595,7 +595,7 @@ class PythonAnalyzer:
                     imports.append(import_info)
             
             elif isinstance(node, ast.ImportFrom):
-                module = node.module if node.module else ''
+                module = '.' * node.level + (node.module or '')
                 names = [alias.name for alias in node.names]
                 aliases = {alias.name: alias.asname for alias in node.names if alias.asname}
                 
