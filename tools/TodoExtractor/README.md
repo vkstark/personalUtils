@@ -250,11 +250,12 @@ Generated: 2024-11-08 10:30:00
 
 ### CI/CD Integration
 ```bash
-# Exit code 1 if TODOs found, 0 if none
+# Exit code 1 if TODOs found, 0 if none, 2 if the scan failed
 ./todo_extractor.py . --summary-only
-if [ $? -eq 1 ]; then
-    echo "TODOs found in codebase"
-fi
+case $? in
+    1) echo "TODOs found in codebase" ;;
+    2) echo "Scan failed" ;;
+esac
 ```
 
 ### Pre-commit Hook
@@ -359,6 +360,8 @@ Add more with `--exclude-dirs`.
 
 - `0` - Success, no TODOs found
 - `1` - Success, TODOs found (useful for CI/CD)
+- `2` - Error: bad arguments, path not found, export failed, or no TODOs found but some files
+  could not be read (each is named on stderr)
 - `130` - Cancelled by user
 
 ## Author
