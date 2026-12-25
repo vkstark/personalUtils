@@ -333,3 +333,27 @@ class TestUsageStats:
         stats = engine.get_stats()
         assert stats["total_requests"] == len(engine.client.requests) == 3
         assert (stats["total_input_tokens"], stats["total_output_tokens"]) == (70, 7)
+
+
+class ToolHungryAPI(FakeAPI):
+    """Asks for another tool call for as long as the request permits one."""
+
+    def create(self, **params):
+        self.requests.append(params)
+        if params.get("tool_choice") == "none":
+            return reply("Summary of what I found")
+        return reply(calls=[f"c{len(self.requests)}"])
+
+
+class TestToolCallLimit:
+    @pytest.mark.parametrize("limit", [1, 5])
+    def test_model_answers_after_the_last_round(self, limit):
+        engine = make_engine(settings=make_settings(max_tool_call_depth=limit))
+        engine.client = ToolHungryAPI()
+
+        assert ask(engine, "analyze everything", stream=False) == "Summary of what I found"
+
+        # Every permitted round ran, and only the last request forbids tools
+        assert engine.stats["tool_calls_made"] == limit
+        assert ["tool_choice" in r for r in engine.client.requests] == [False] * limit + [True]
+        assert history(engine)[-1] == ("assistant", "Summary of what I found")
