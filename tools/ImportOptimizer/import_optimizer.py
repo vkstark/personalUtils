@@ -11,8 +11,9 @@ import os
 import sys
 import argparse
 import ast
+import re
 from pathlib import Path
-from typing import Dict, List, Tuple, Optional
+from typing import Dict, Iterator, List, Set, Tuple, Optional
 
 # Color codes for terminal output
 class Colors:
@@ -30,6 +31,77 @@ class Colors:
     BRIGHT_GREEN = '\033[92m'
     BRIGHT_YELLOW = '\033[93m'
     BRIGHT_CYAN = '\033[96m'
+
+# A bare noqa comment, or one whose code list includes F401 (unused import)
+_NOQA = re.compile(r'#\s*noqa(?!\s*:)|#\s*noqa\s*:[^#]*\bF401\b', re.IGNORECASE)
+
+# Modules whose subscripts hold types, so strings inside them are annotations
+_TYPING_MODULES = {'typing', 'typing_extensions', 'collections.abc'}
+
+
+def _terminal_name(node: ast.AST) -> str:
+    """'Optional' for both `Optional` and `typing.Optional`"""
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return node.id if isinstance(node, ast.Name) else ''
+
+
+def _names_in_quoted_types(node: Optional[ast.AST]) -> Iterator[str]:
+    """Names inside the string parts of a type expression, e.g. Optional["Foo"]"""
+    if node is None:
+        return
+    if isinstance(node, ast.Subscript) and _terminal_name(node.value) == 'Literal':
+        return  # Literal["json"] is a value, not a reference to json
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            quoted = ast.parse(node.value.strip(), mode='eval').body
+        except (SyntaxError, ValueError):
+            return
+        for child in ast.walk(quoted):
+            if isinstance(child, ast.Name):
+                yield child.id
+        yield from _names_in_quoted_types(quoted)
+        return
+    for child in ast.iter_child_nodes(node):
+        yield from _names_in_quoted_types(child)
+
+
+def _indirectly_used_names(tree: ast.AST, typing_names: Set[str]) -> Set[str]:
+    """Names used only through strings: quoted type hints and __all__"""
+    used: Set[str] = set()
+    for node in ast.walk(tree):
+        types: List[Optional[ast.AST]] = []
+        exports: Optional[ast.AST] = None
+
+        if isinstance(node, ast.arg):
+            types = [node.annotation]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            types = [node.returns]
+        elif isinstance(node, ast.Subscript) and _terminal_name(node.value) in typing_names:
+            types = [node]
+        elif isinstance(node, ast.Call):
+            called = _terminal_name(node.func)
+            if called == 'cast':
+                types = list(node.args[:1])
+            elif called == 'TypeVar':
+                types = [*node.args[1:], *(k.value for k in node.keywords if k.arg == 'bound')]
+            elif (isinstance(node.func, ast.Attribute)
+                    and _terminal_name(node.func.value) == '__all__'):
+                exports = node  # __all__.append("x") / __all__.extend([...])
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            if isinstance(node, ast.AnnAssign):
+                types = [node.annotation]
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(_terminal_name(target) == '__all__' for target in targets):
+                exports = node.value
+
+        for type_expr in types:
+            used.update(_names_in_quoted_types(type_expr))
+        if exports is not None:
+            used.update(child.value for child in ast.walk(exports)
+                        if isinstance(child, ast.Constant) and isinstance(child.value, str))
+    return used
+
 
 class ImportAnalyzer:
     """Analyze Python imports"""
@@ -72,26 +144,40 @@ class ImportAnalyzer:
 
         imports = []
         used_names = set()
+        typing_names = {'list', 'dict', 'tuple', 'set', 'frozenset', 'type'}
+        source_lines = source.split('\n')
 
         # Collect imports
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
+                noqa = self._has_noqa(node, source_lines)
                 for alias in node.names:
                     imports.append({
                         'type': 'import',
                         'module': alias.name,
                         'name': alias.asname or alias.name,
+                        # `import a.b` binds `a`; `import a.b as c` binds `c`
+                        'binding': alias.asname or alias.name.split('.')[0],
+                        'keep': noqa or alias.asname == alias.name,
                         'line': node.lineno
                     })
 
             elif isinstance(node, ast.ImportFrom):
                 module = node.module or ''
+                noqa = self._has_noqa(node, source_lines)
+                if module in _TYPING_MODULES:
+                    typing_names.update(alias.asname or alias.name for alias in node.names)
                 for alias in node.names:
                     imports.append({
                         'type': 'from',
                         'module': module,
                         'name': alias.asname or alias.name,
                         'imported': alias.name,
+                        'binding': alias.asname or alias.name,
+                        # __future__ imports switch on behaviour, and
+                        # `import x as x` is the explicit re-export spelling
+                        'keep': (noqa or module == '__future__'
+                                 or alias.asname == alias.name),
                         'line': node.lineno
                     })
 
@@ -103,6 +189,8 @@ class ImportAnalyzer:
                 if isinstance(node.value, ast.Name):
                     used_names.add(node.value.id)
 
+        used_names |= _indirectly_used_names(tree, typing_names)
+
         # Find unused imports
         unused = []
         for imp in imports:
@@ -110,7 +198,7 @@ class ImportAnalyzer:
             # Skip special imports
             if name.startswith('_') or name in ('*',):
                 continue
-            if name not in used_names:
+            if not imp['keep'] and imp['binding'] not in used_names:
                 unused.append(imp)
 
         return {
@@ -118,6 +206,12 @@ class ImportAnalyzer:
             'unused': unused,
             'used_names': used_names
         }
+
+    @staticmethod
+    def _has_noqa(node: ast.stmt, source_lines: List[str]) -> bool:
+        """True if any line of the statement is marked # noqa or # noqa: F401"""
+        end = node.end_lineno or node.lineno
+        return any(_NOQA.search(line) for line in source_lines[node.lineno - 1:end])
 
     def find_unused_in_directory(self, directory: str, recursive: bool = True) -> Dict[str, List]:
         """Find unused imports in directory"""

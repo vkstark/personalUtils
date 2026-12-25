@@ -46,6 +46,11 @@ ln -s $(pwd)/import_optimizer.py ~/bin/impopt
 ./import_optimizer.py unused . -r
 ```
 
+An import is treated as used when its name appears in code, in a quoted type hint
+(`def f(x: "Decimal")`) or in `__all__`. `from __future__` imports, explicit re-exports
+(`from .models import User as User`) and lines marked `# noqa` or `# noqa: F401` are
+never reported.
+
 ### Organize Imports
 
 ```bash
@@ -108,7 +113,7 @@ from .models import User
 ## Limitations
 
 - May not detect dynamic imports
-- String-based imports not analyzed
+- Names inside other strings (`eval`, doctests, `# type:` comments) are not analyzed
 - Some complex usage patterns might be missed
 
 ## Exit Codes
