@@ -527,6 +527,7 @@ class ChatEngine:
             self.tool_call_depth -= 1
             return f"Error: Maximum tool call depth ({self.max_tool_call_depth}) exceeded."
 
+        tool_results: Optional[List[Dict[str, Any]]] = None  # None until the calls are in history
         try:
             self.stats["tool_calls_made"] += len(tool_calls)
 
@@ -632,6 +633,22 @@ class ChatEngine:
                 self.conversation.add_message(role="assistant", content=final_content)
 
             return final_content
+        except BaseException:
+            # Ctrl-C mid-tool: the API rejects any history in which a tool call
+            # has no result, so answer the ones that were still open.
+            if tool_results is not None:
+                with self.conversation.batch_saves():
+                    for tc in tool_calls[len(tool_results):]:
+                        self.conversation.add_message(
+                            role="tool",
+                            content=json.dumps(
+                                {"error": "Tool call was interrupted; its outcome is unknown"},
+                                separators=(',', ':'),
+                            ),
+                            tool_call_id=tc.id,
+                            name=tc.function.name,
+                        )
+            raise
         finally:
             # Always decrement recursion depth, even if an exception occurred
             self.tool_call_depth -= 1
