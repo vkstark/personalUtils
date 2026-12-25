@@ -178,3 +178,32 @@ class TestRepetitiveFiles:
         ok = "test ... ok\n"
         result = diff(ok * 5000, ok * 10 + "FAILED\n" + ok * 4990 + ok, "-c", "0")
         assert result.stdout.splitlines()[2:] == ["@@ -10,0 +11,2 @@", "+FAILED", "+test ... ok"]
+
+
+class TestBinaryFiles:
+    OLD, NEW = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x01", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x02"
+
+    @pytest.mark.parametrize("mode", ALL_MODES)
+    def test_content_is_not_dumped(self, diff, mode):
+        result = diff(self.OLD, self.NEW, "-m", mode)
+        assert result.returncode == 1
+        assert "Binary files old and new differ" in result.stdout
+        assert "IHDR" not in result.stdout
+
+    def test_utf16_files_are_compared_as_text(self, diff):
+        result = diff("one\ntwo\n".encode("utf-16"), "one\n2\n".encode("utf-16"))
+        assert result.returncode == 1
+        assert result.stdout.splitlines()[-3:] == [" one", "-two", "+2"]
+
+    @pytest.mark.parametrize("old", ["one\n", "\u65e5\u672c\n"])
+    def test_utf16_and_utf8_copies_are_not_identical(self, diff, old):
+        result = diff(old.encode("utf-16"), old)
+        assert result.returncode == 1
+        assert "same text but different encodings" in result.stdout
+
+    def test_saved_utf16_diff_says_that_it_is_not_a_patch(self, diff, tmp_path):
+        diff("one\n".encode("utf-16"), "two\n".encode("utf-16"), "-o", "c.patch")
+        assert (tmp_path / "c.patch").read_text(encoding="utf-8").splitlines() == [
+            "UTF-16 text is shown as UTF-8; patch cannot apply this diff",
+            "--- old", "+++ new", "@@ -1 +1 @@", "-one", "+two",
+        ]
