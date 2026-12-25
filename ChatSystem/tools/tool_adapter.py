@@ -60,7 +60,7 @@ class ToolAdapter:
                     },
                     "method": {
                         "type": "string",
-                        "enum": ["GET", "POST", "PUT", "DELETE", "PATCH"],
+                        "enum": ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
                         "description": "HTTP method",
                         "default": "GET"
                     },
@@ -103,6 +103,14 @@ class ToolAdapter:
                         "type": "array",
                         "items": {"type": "string"},
                         "description": "Filter by file extensions (e.g., ['.py', '.txt'])"
+                    },
+                    "min_size": {
+                        "type": "integer",
+                        "description": "Ignore files smaller than this many bytes"
+                    },
+                    "max_size": {
+                        "type": "integer",
+                        "description": "Ignore files larger than this many bytes"
                     }
                 },
                 "required": ["path"],
@@ -327,6 +335,11 @@ class ToolAdapter:
                     "show_size": {
                         "type": "boolean",
                         "description": "Show file sizes",
+                        "default": False
+                    },
+                    "show_permissions": {
+                        "type": "boolean",
+                        "description": "Show file permissions",
                         "default": False
                     },
                     "max_depth": {

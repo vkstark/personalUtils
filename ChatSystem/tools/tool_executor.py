@@ -588,7 +588,8 @@ class ToolExecutor:
                     cmd.append(f"--header={key}: {value}")
             if args.get("data"):
                 cmd.append(f"--data={args['data']}")
-            cmd.append("--no-color")
+            # The tool description promises "status, headers, and body"
+            cmd.extend(["--show-headers", "--no-color"])
 
         elif function_name == "find_duplicate_files":
             cmd.append(args["path"])
@@ -598,6 +599,11 @@ class ToolExecutor:
                 cmd.append("--recursive")
             if not args.get("by_hash", True):
                 cmd.append("--by-name")
+            # Models fill an unused number with 0, so that must mean "no limit"
+            if args.get("min_size"):
+                cmd.append(f"--min-size={args['min_size']}")
+            if args.get("max_size"):
+                cmd.append(f"--max-size={args['max_size']}")
             if args.get("extensions"):
                 cmd.extend(["--extensions"] + args["extensions"])
             cmd.append("--no-color")
@@ -765,6 +771,8 @@ class ToolExecutor:
                 cmd.append("--all")
             if args.get("show_size"):
                 cmd.append("--size")
+            if args.get("show_permissions"):
+                cmd.append("--permissions")
             if args.get("max_depth") and args["max_depth"] > 0:
                 cmd.extend(["--max-depth", str(args["max_depth"])])
             if args.get("pattern"):
