@@ -148,7 +148,7 @@ Remove specific patterns from filenames:
 
 Undo never overwrites: if a new file has taken an original name in the meantime,
 that rename is reported, left alone and kept in the history. Move the new file away
-and run `--undo` again.
+and run `--undo` again. The history stores full paths, so undo works from any directory.
 
 ```bash
 # Undo last operation
