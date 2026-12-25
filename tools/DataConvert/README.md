@@ -102,6 +102,8 @@ Perfect bidirectional conversion:
 ./data_convert.py config.yaml config.json
 ```
 
+YAML and TOML dates and times become ISO 8601 strings in JSON (`"2024-01-02"`).
+
 ### JSON/YAML → CSV
 Requires data to be a list of dictionaries:
 ```bash

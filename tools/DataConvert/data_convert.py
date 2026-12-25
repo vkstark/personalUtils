@@ -12,6 +12,7 @@ import sys
 import argparse
 import json
 import csv
+import datetime
 import xml.etree.ElementTree as ET
 import xml.dom.minidom as minidom
 from pathlib import Path
@@ -156,8 +157,20 @@ class DataConverter:
         except json.JSONDecodeError as e:
             raise ValueError(f"Invalid JSON: {e}")
 
+    def _json_ready(self, data: Any) -> Any:
+        """Replace dates and times, which YAML and TOML have but JSON lacks, by ISO strings"""
+        if isinstance(data, dict):
+            return {self._json_ready(key): self._json_ready(value)
+                    for key, value in data.items()}
+        if isinstance(data, list):
+            return [self._json_ready(item) for item in data]
+        if isinstance(data, (datetime.date, datetime.time)):
+            return data.isoformat()
+        return data
+
     def _to_json(self, data: Any) -> str:
         """Convert data to JSON string"""
+        data = self._json_ready(data)
         if self.pretty:
             return json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True)
         else:

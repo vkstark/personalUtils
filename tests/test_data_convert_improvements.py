@@ -1,10 +1,13 @@
 """
 Regression tests for DataConvert: every case here gave a wrong result before.
 """
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).parent.parent / "tools" / "DataConvert" / "data_convert.py"
 
@@ -38,3 +41,18 @@ class TestCsvColumns:
 
         assert result.returncode == 1
         assert "list of dictionaries" in result.stderr
+
+
+class TestDatesToJson:
+    def test_yaml_dates(self, temp_dir):
+        text = convert(temp_dir, "released: 2024-01-02\nruns:\n  - at: 2024-01-02 03:04:05\n",
+                       "in.yaml", "out.json")
+
+        assert json.loads(text) == {"released": "2024-01-02",
+                                    "runs": [{"at": "2024-01-02T03:04:05"}]}
+
+    @pytest.mark.parametrize("option", [[], ["--no-pretty"]])
+    def test_yaml_date_keys(self, temp_dir, option):
+        text = convert(temp_dir, "2024-01-01: New Year\n", "in.yaml", "out.json", *option)
+
+        assert json.loads(text) == {"2024-01-01": "New Year"}
