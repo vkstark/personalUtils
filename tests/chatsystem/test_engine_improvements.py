@@ -588,3 +588,17 @@ class TestConfigValues:
         shown = cli.console.file.getvalue()
         assert "answer = 42" in shown
         assert "Error" not in shown
+
+
+class TestPrices:
+    @pytest.mark.parametrize("model, per_million_in_and_out", [
+        ("gpt-5", 1.25 + 10.00),
+        ("o3", 2.00 + 8.00),
+        ("o3-mini", 1.10 + 4.40),
+        ("gpt-4.1-mini", 0.40 + 1.60),
+        ("gpt-4.1-nano", 0.10 + 0.40),
+    ])
+    def test_session_cost_uses_published_prices(self, model, per_million_in_and_out):
+        engine = make_engine(reply("ok", usage=tokens(1_000_000, 1_000_000)))
+        ask(engine, model=model, stream=False)
+        assert engine.get_stats()["total_cost"] == pytest.approx(per_million_in_and_out)

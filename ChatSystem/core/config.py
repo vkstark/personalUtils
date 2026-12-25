@@ -379,16 +379,16 @@ def get_settings() -> Settings:
     return Settings()  # type: ignore[call-arg]
 
 
-# Model pricing information (per 1M tokens)
+# OpenAI's published standard-tier prices (USD per 1M tokens)
 MODEL_PRICING = {
     "gpt-4o": {"input": 2.50, "output": 10.00},
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},
-    "gpt-4.1": {"input": 2.00, "output": 8.00},  # Estimated 26% cheaper
-    "gpt-4.1-mini": {"input": 0.12, "output": 0.48},
-    "gpt-4.1-nano": {"input": 0.08, "output": 0.32},
-    "o3-mini": {"input": 1.00, "output": 4.00},
-    "o3": {"input": 10.00, "output": 40.00},
-    "gpt-5": {"input": 15.00, "output": 60.00},  # Estimated
+    "gpt-4.1": {"input": 2.00, "output": 8.00},
+    "gpt-4.1-mini": {"input": 0.40, "output": 1.60},
+    "gpt-4.1-nano": {"input": 0.10, "output": 0.40},
+    "o3-mini": {"input": 1.10, "output": 4.40},
+    "o3": {"input": 2.00, "output": 8.00},
+    "gpt-5": {"input": 1.25, "output": 10.00},
 }
 
 
