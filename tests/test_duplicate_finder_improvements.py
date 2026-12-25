@@ -141,3 +141,29 @@ class TestDeleteVerifiesContent:
 
         assert finder.delete_duplicates(duplicates, dry_run=False) == 0
         assert Path(group[1]).read_text() == "data"
+
+
+class TestEmptyFiles:
+    def test_empty_files_are_not_deleted_as_duplicates(self, tmp_path):
+        for package in ("a", "b", "c"):
+            write(tmp_path / package / "__init__.py", "")
+
+        result = run(tmp_path, ".", "-r", "--delete", "--force")
+
+        assert len(list(tmp_path.rglob("__init__.py"))) == 3, result.stdout
+        assert "No duplicates found" in result.stdout
+        assert "--empty): 3" in result.stdout
+
+    @pytest.mark.parametrize("keep", ["first", "last"])
+    @pytest.mark.parametrize("confirm", [["--force"], ["--force", "--interactive"]])
+    def test_by_name_does_not_delete_empty_files_either(self, tmp_path, keep, confirm):
+        for package in ("a", "b", "c"):
+            write(tmp_path / package / "__init__.py", "")
+            write(tmp_path / package / "same.txt", "real duplicate")
+
+        result = run(tmp_path, ".", "-r", "--by-name", "--delete", *confirm, "--keep", keep,
+                     stdin="y\n" * 6)
+
+        assert len(list(tmp_path.rglob("__init__.py"))) == 3, result.stdout
+        assert "(is empty)" in result.stdout
+        assert len(list(tmp_path.rglob("same.txt"))) == 1
