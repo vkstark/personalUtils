@@ -14,6 +14,7 @@ import argparse
 import json
 import re
 import fnmatch
+import tokenize
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 from dataclasses import dataclass, asdict
@@ -420,11 +421,22 @@ class PythonAnalyzer:
             properties=properties
         )
     
+    @staticmethod
+    def _read_source(filepath: str) -> Tuple[str, str]:
+        """Decode a file the way Python does: BOM first, then the PEP 263 declaration"""
+        try:
+            with tokenize.open(filepath) as file:
+                encoding = 'latin-1' if file.encoding == 'iso-8859-1' else file.encoding
+                return file.read(), encoding
+        except (SyntaxError, LookupError, UnicodeError):
+            # Unknown, wrong or missing declaration
+            with open(filepath, 'r', encoding='utf-8') as file:
+                return file.read(), 'utf-8'
+
     def analyze_file(self, filepath: str) -> FileAnalysis:
         """Analyze a single Python file"""
         try:
-            with open(filepath, 'r', encoding='utf-8') as file:
-                source = file.read()
+            source, encoding = self._read_source(filepath)
         except UnicodeDecodeError:
             try:
                 with open(filepath, 'r', encoding='latin-1') as file:
@@ -454,8 +466,6 @@ class PythonAnalyzer:
                 constants=[],
                 syntax_errors=[f"Read error: {str(e)}"]
             )
-        else:
-            encoding = 'utf-8'
         
         lines_of_code = len([line for line in source.split('\n') if line.strip() and not line.strip().startswith('#')])
         

@@ -87,3 +87,19 @@ class TestJsonOutput:
         out = tmp_path / "report.json"
         assert run(tmp_path / "empty", "--format", "json", "-o", out).returncode == 0
         assert json.loads(out.read_text())["statistics"]["files_analyzed"] == 0
+
+
+class TestSourceEncoding:
+    def test_utf8_bom_is_not_a_syntax_error(self, tmp_path):
+        stats, info = analyze(tmp_path, b"\xef\xbb\xbfdef hello():\r\n    pass\r\n")
+        assert info["syntax_errors"] is None
+        assert [f["name"] for f in info["functions"]] == ["hello"]
+        assert stats["syntax_errors"] == 0
+
+    def test_declared_encoding_is_honoured(self, tmp_path):
+        text = "\u041f\u0440\u0438\u0432\u0435\u0442"
+        source = f'# -*- coding: cp1251 -*-\n"""{text}"""\n'
+        assert analyze(tmp_path, source.encode("cp1251"))[1]["docstring"] == text
+        # Unknown declarations and undeclared legacy bytes still get analyzed
+        assert analyze(tmp_path, "# coding: nonsense\nx = 1\n")[1]["global_variables"] == ["x"]
+        assert analyze(tmp_path, b'x = 1\n"caf\xe9"\n')[1]["encoding"] == "latin-1"
