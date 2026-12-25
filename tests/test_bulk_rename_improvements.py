@@ -146,3 +146,31 @@ class TestVersionControlMetadata:
         box.run("prefix", "--prefix", "old_", "--include-dirs", ".")
 
         assert sorted(p.name for p in box.work.iterdir()) == [".git", "old_src"]
+
+
+class TestRegexAndRemoveModes:
+    """The README examples for both modes"""
+
+    def test_regex_mode_with_groups(self, box):
+        box.write("log-2024-01-15.txt")
+
+        result = box.run("regex", "-p", r"(\d{4})-(\d{2})-(\d{2})", "-r", r"\1\2\3", ".")
+
+        assert set(box.files()) == {"log-20240115.txt"}, result.stderr
+        assert result.returncode == 0
+
+    def test_remove_mode(self, box):
+        box.write("Copy of notes.txt")
+
+        result = box.run("remove", "-f", "Copy of ", "Copy of notes.txt")
+
+        assert set(box.files()) == {"notes.txt"}, result.stderr
+        assert result.returncode == 0
+
+    def test_remove_mode_can_select_files_with_a_glob(self, box):
+        box.write("old_a.txt")
+        box.write("old_b.log")
+
+        box.run("remove", "-f", "old_", "-p", "*.txt", ".")
+
+        assert set(box.files()) == {"a.txt", "old_b.log"}
