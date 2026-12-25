@@ -566,25 +566,22 @@ Type your message or try these commands:
         self._follow_diverted_session()
 
         # Switch agent
+        previous_type = self.agent_manager.current_agent_type
         try:
-            # Create a fresh chat engine (and its config-wired conversation) for
-            # the new agent to avoid persona mixing. Stays on the active
-            # session's history file. Without auto-save there is no file to
-            # reload from, so the live conversation is handed over instead
-            # (set_current_agent evicts the old persona from it).
+            # Create a fresh chat engine for the new agent, on the live
+            # conversation (set_current_agent evicts the old persona from it).
+            # Never reload the conversation from its file instead: two managers
+            # writing one file take each other for another ChatSystem, and the
+            # one that notices moves its conversation to a new file.
             new_chat_engine = self._build_engine(
-                self._session_history,
-                conversation=None if self.conversation.auto_save else self.conversation,
+                self._session_history, conversation=self.conversation
             )
-            new_conversation = new_chat_engine.conversation
 
             # Set new agent
             self.agent_manager.set_current_agent(agent_type, chat_engine=new_chat_engine)
             self.agent = self.agent_manager.get_current_agent()
 
-            # Update chat engine and conversation
             self.chat_engine = new_chat_engine
-            self.conversation = new_conversation
 
             agent_info = self.agent_manager.get_agent_info(agent_type)
             self.console.print(f"\n[green]✓ Switched to:[/green] {agent_info['name']}")
@@ -592,6 +589,12 @@ Type your message or try these commands:
 
         except Exception as e:
             self.console.print(f"[red]Error switching agent:[/red] {escape(str(e))}")
+            # set_current_agent marks the new type active, and evicts the old
+            # persona, before construction can fail. Without a rollback every
+            # later turn calls the new agent's method on the old agent.
+            if previous_type is not None:
+                self.agent_manager.set_current_agent(previous_type, chat_engine=self.chat_engine)
+                self.agent = self.agent_manager.get_current_agent()
 
     def handle_command(self, command: str) -> bool:
         """Handle special commands. Returns True if should continue, False to exit"""
