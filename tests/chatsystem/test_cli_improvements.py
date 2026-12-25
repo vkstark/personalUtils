@@ -5,6 +5,7 @@ The CLI runs for real against a stubbed OpenAI client, a temp HOME and a temp
 config.yaml; user input is scripted and the Rich output captured.
 """
 import io
+import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -64,8 +65,32 @@ def env(tmp_path, monkeypatch):
         cli.console = Console(file=io.StringIO(), width=200)
         return cli
 
+    def launch(*args, **variables):
+        """Run `python -m ChatSystem *args` in-process; returns the exit code."""
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(sys, "argv", ["ChatSystem", *args])
+        cli_mod.get_settings.cache_clear()
+        # logging.basicConfig() does nothing while pytest's handlers are there
+        root = logging.getLogger()
+        handlers, level = root.handlers[:], root.level
+        root.handlers[:] = []
+        try:
+            cli_mod.main()
+            return 0
+        except SystemExit as e:
+            return e.code
+        finally:
+            for handler in root.handlers:
+                handler.close()
+            root.handlers[:] = handlers
+            root.setLevel(level)
+            cli_mod.get_settings.cache_clear()
+
     yield SimpleNamespace(
-        home=home, work=work, openai=openai, build=build, history=home / ".chatsystem_history.json"
+        home=home, work=work, openai=openai, build=build, launch=launch,
+        history=home / ".chatsystem_history.json",
     )
     ce.ChatEngine.clear_client_cache()
 
@@ -299,3 +324,23 @@ class TestCliAutoSaveSetting:
         cli.run()
 
         assert "remember me" in env.history.read_text(encoding="utf-8")
+
+
+class TestLogFile:
+    """A log file setting can never keep the chat from starting."""
+
+    def test_home_relative_log_path_in_a_new_folder(self, env, type_in, capsys):
+        type_in("/stats")
+
+        assert env.launch(LOG_FILE="~/logs/chat.log") == 0
+        assert "Usage Statistics" in capsys.readouterr().out
+        assert (env.home / "logs" / "chat.log").is_file()
+
+    def test_chat_starts_when_the_log_cannot_be_opened(self, env, type_in, capsys):
+        (env.work / "taken").mkdir()
+        type_in("/stats")
+
+        assert env.launch(LOG_FILE="taken") == 0
+        out = capsys.readouterr().out
+        assert "continuing without a log file" in out
+        assert "Usage Statistics" in out
