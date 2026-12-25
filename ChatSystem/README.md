@@ -191,6 +191,8 @@ tools:
     # Add or remove as needed
 ```
 
+With every entry commented out the model gets no tools; without the `enabled` key it gets all of them.
+
 ### Agent Settings
 
 ```yaml

@@ -15,6 +15,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings
 from ChatSystem.core.conversation import ConversationManager
+from ChatSystem.tools.tool_registry import ToolRegistry
 from ChatSystem.tools.tool_result import ToolExecutionResult, ToolStatus
 
 TOOLS = [{"type": "function", "function": {"name": "scan", "description": "d", "parameters": {}}}]
@@ -227,3 +228,32 @@ class TestInterruptedTool:
         assert ask(engine, "are you there?", stream=False) == "still here"
         assert_api_accepts(engine.client.requests[-1]["messages"])
         assert engine.tool_call_depth == 0
+
+
+def settings_from_yaml(tmp_path, text, **kwargs):
+    path = tmp_path / "config.yaml"
+    path.write_text(text, encoding="utf-8")
+    return make_settings(config_yaml_path=str(path), **kwargs)
+
+
+class TestEnabledTools:
+    @staticmethod
+    def offered(settings):
+        return len(ToolRegistry(enabled_tools=settings.get_enabled_tools()).get_tools())
+
+    def test_commenting_out_every_tool_disables_them_all(self, tmp_path):
+        settings = settings_from_yaml(
+            tmp_path, "tools:\n  enabled:\n    # - CodeWhisper\n    # - APITester\n"
+        )
+        assert self.offered(settings) == 0
+
+    @pytest.mark.parametrize("text", ["agent:\n  max_iterations: 5\n", "tools:\n  # nothing\n"])
+    def test_config_without_the_key_offers_every_tool(self, tmp_path, text):
+        assert self.offered(settings_from_yaml(tmp_path, text)) == 12
+        # ENABLE_TOOLS=false still wins
+        assert self.offered(settings_from_yaml(tmp_path, text, enable_tools=False)) == 0
+
+    def test_a_single_name_instead_of_a_list_is_reported(self, tmp_path):
+        settings = settings_from_yaml(tmp_path, "tools:\n  enabled: CodeWhisper\n")
+        with pytest.raises(ValueError, match="tools.enabled must be a list"):
+            settings.get_enabled_tools()
