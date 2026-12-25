@@ -120,9 +120,23 @@ print(agent.get_reasoning_trace())
 | `/stats` | Show usage statistics (tokens, cost) |
 | `/context` | Show context window usage |
 | `/clear` | Clear conversation history |
-| `/export` | Export conversation to file |
+| `/export` | Export conversation to file (see [Exporting](#exporting-a-conversation)) |
 | `/model` | View current model |
 | `/exit` | Exit the chat |
+
+### Exporting a conversation
+
+`/export` asks for a file name; the extension picks the format:
+
+| File name | You get |
+|-----------|---------|
+| `chat.md` | Readable transcript: your turns, the replies, and each tool call with its result. System prompts are left out |
+| `chat.txt` | Plain text, every message including system prompts |
+| anything else | JSON with every field, for scripts |
+
+`~` works (`~/notes/chat.md`), and exports are readable only by you. From Python, call
+`conversation.export_conversation("chat.md")`, or pass `format="json"`, `"text"` or
+`"markdown"` to override the extension.
 
 ---
 

@@ -806,21 +806,27 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
             self._needs_save = False
             print(f"Warning: Could not set {self.history_file} aside ({e}); this chat will not be saved")
 
-    def export_conversation(self, filepath: str, format: str = "json"):
+    # Export format implied by the file name when none is given
+    _EXPORT_FORMATS = {".md": "markdown", ".markdown": "markdown", ".txt": "text"}
+
+    def export_conversation(self, filepath: str, format: Optional[str] = None):
         """
         Exports the current conversation to a file.
 
-        The conversation can be exported in either JSON or plain text format.
-
         Args:
             filepath (str): The path to the file where the conversation will be
-                exported.
-            format (str, optional): The format for the export ('json' or 'text').
-                Defaults to "json".
+                exported. A leading "~" is expanded.
+            format (Optional[str], optional): "json" (complete, one object per
+                message), "text" or "markdown" (readable transcripts). Defaults
+                to what the file extension implies: .md, .txt, otherwise JSON.
 
         Raises:
             ValueError: If an unsupported format is specified.
         """
+        filepath = os.path.expanduser(filepath)
+        if format is None:
+            format = self._EXPORT_FORMATS.get(Path(filepath).suffix.lower(), "json")
+
         # Exports carry the same conversation content as the history file, so
         # create them 0600 too rather than at the umask default.
         if format == "json":
@@ -838,9 +844,48 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
             with self._open_private_write(filepath) as f:
                 for msg in self.messages:
                     f.write(f"[{msg.role.upper()}] {msg.timestamp}\n")
-                    f.write(f"{msg.content}\n\n")
+                    f.write(f"{msg.to_text()}\n\n")
+        elif format == "markdown":
+            text = self._render_markdown()  # before the target file is emptied
+            with self._open_private_write(filepath) as f:
+                f.write(text)
         else:
             raise ValueError(f"Unsupported format: {format}")
+
+    def _render_markdown(self) -> str:
+        """Render the dialogue as Markdown, leaving out system prompts and personas."""
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        parts = [f"# Conversation\n\nModel: {self.model}. Exported {now}."]
+        for msg in self.messages:
+            if msg.role == "system":
+                header, _, summary = (msg.content or "").partition("\n")
+                if header.startswith(SUMMARY_MESSAGE_PREFIX):
+                    parts.append(f"## Earlier messages (summary)\n\n{summary}")
+                continue
+            if msg.role == "tool":
+                parts.append(f"**Result of `{msg.name or 'tool'}`**\n\n{self._fenced(msg.content)}")
+                continue
+            when = msg.timestamp.astimezone().strftime("%Y-%m-%d %H:%M")
+            speaker = "You" if msg.role == "user" else "Assistant"
+            parts.append(f"## {speaker} ({when})")
+            if msg.content:
+                parts.append(msg.content)
+            for tool_call in msg.tool_calls or []:
+                function = tool_call.get("function") or {}
+                parts.append(f"**Used `{function.get('name')}`**\n\n{self._fenced(function.get('arguments'))}")
+        return "\n\n".join(parts) + "\n"
+
+    @staticmethod
+    def _fenced(text: Optional[str]) -> str:
+        """Put text in a code block, indenting JSON, with a fence it cannot close early."""
+        text = text or ""
+        language = ""
+        with contextlib.suppress(ValueError):
+            text = json.dumps(json.loads(text), indent=2, ensure_ascii=False)
+            language = "json"
+        longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+        fence = "`" * max(3, longest + 1)
+        return f"{fence}{language}\n{text}\n{fence}"
 
     @staticmethod
     def _open_private_write(filepath: str):
@@ -853,7 +898,9 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
                 os.chmod(fd if os.chmod in os.supports_fd else filepath, 0o600)
             except OSError as e:
                 print(f"Warning: Could not make {filepath} private: {e}")
-        return os.fdopen(fd, "w", encoding="utf-8")
+        # backslashreplace: undecodable terminal input is stored as lone
+        # surrogates, which strict UTF-8 refuses to write.
+        return os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace")
 
     def get_summary(self) -> Dict[str, Any]:
         """
