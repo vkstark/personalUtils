@@ -10,6 +10,7 @@ License: MIT
 import os
 import sys
 import argparse
+import codecs
 import difflib
 import html
 import io
@@ -157,14 +158,25 @@ class FileDiff:
         """Decode file content; returns the text and the encoding that was used"""
         if data.isascii():
             return data.decode('ascii'), 'ascii'
+        for bom, encoding in ((codecs.BOM_UTF16_LE, 'utf-16-le'), (codecs.BOM_UTF16_BE, 'utf-16-be')):
+            if data.startswith(bom):
+                try:
+                    return data[len(bom):].decode(encoding), encoding
+                except UnicodeDecodeError:
+                    break
         try:
             return data.decode('utf-8'), 'utf-8'
         except UnicodeDecodeError:
             return data.decode('latin-1'), 'latin-1'  # accepts any bytes
 
     def _encodings_differ(self, encoding1: str, encoding2: str) -> bool:
-        """Check for a change of encoding; ASCII text is the same in the others"""
-        return encoding1 != encoding2 and 'ascii' not in (encoding1, encoding2)
+        """Check for a change of encoding; ASCII text is the same in UTF-8 and latin-1"""
+        pair = {encoding1, encoding2}
+        return len(pair) == 2 and pair not in ({'ascii', 'utf-8'}, {'ascii', 'latin-1'})
+
+    def _is_binary(self, text: str) -> bool:
+        """Check decoded content for NUL characters, which text does not contain"""
+        return '\0' in text
 
     def _split_lines(self, text: str) -> List[str]:
         """Split text into lines, keeping the original line endings"""
@@ -248,16 +260,25 @@ class FileDiff:
         data2 = self._read_bytes(file2)
         text1, encoding1 = self._decode(data1)
         text2, encoding2 = self._decode(data2)
-        lines1 = self._split_lines(text1)
-        lines2 = self._split_lines(text2)
 
         # Reset statistics
         for key in self.stats:
             self.stats[key] = 0
 
+        if self._is_binary(text1) or self._is_binary(text2):
+            if data1 == data2:
+                return self._file_note(f"Binary files {file1} and {file2} are identical", mode)
+            self.stats['total_changes'] = 1
+            return self._file_note(f"Binary files {file1} and {file2} differ", mode)
+
+        lines1 = self._split_lines(text1)
+        lines2 = self._split_lines(text2)
+
         is_patch = mode in (DiffMode.UNIFIED, DiffMode.CONTEXT)
         matcher = self._matcher(lines1, lines2)
-        if self.exact_bytes and is_patch:
+        # patch works on bytes and does not recognize the lines of UTF-16 files
+        has_utf16 = 'utf-16' in encoding1 + encoding2
+        if self.exact_bytes and is_patch and not has_utf16:
             lines1 = self._keep_bytes(lines1, encoding1)
             lines2 = self._keep_bytes(lines2, encoding2)
             if not self._ignores_anything():
@@ -278,7 +299,9 @@ class FileDiff:
         if encodings_differ:
             notes.append(f"Encodings: {file1} is {encoding1}, {file2} is {encoding2}")
         if is_patch:
-            if 'latin-1' in (encoding1, encoding2) and not self.exact_bytes:
+            if has_utf16:
+                notes.append("UTF-16 text is shown as UTF-8; patch cannot apply this diff")
+            elif 'latin-1' in (encoding1, encoding2) and not self.exact_bytes:
                 notes.append("Latin-1 text is shown as UTF-8 here; use -o to get a patch that applies")
             # These print the lines unchanged, so nothing in them shows the difference
             if self._show_cr:
@@ -594,7 +617,7 @@ class FileDiff:
 
         text1, encoding1 = self._decode(data1)
         text2, encoding2 = self._decode(data2)
-        if self._encodings_differ(encoding1, encoding2):
+        if self._is_binary(text1) or self._is_binary(text2) or self._encodings_differ(encoding1, encoding2):
             return False
 
         return ([self._normalize_line(line) for line in self._split_lines(text1)] ==

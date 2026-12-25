@@ -82,6 +82,9 @@ echo $?  # 0 if identical, 1 if different
 Line endings and encodings count as differences: a CRLF and an LF copy of the
 same text are different files. Use `-w` to ignore the line endings.
 
+Files containing NUL bytes are treated as binary: FileDiff only says whether they
+differ. UTF-16 text files with a byte order mark are compared as text.
+
 ## Display Modes
 
 ### Unified Diff
@@ -101,9 +104,10 @@ Saved with `-o`, the unified and context formats can be applied with `patch`:
 ./file_diff.py -o change.patch old.txt new.txt
 patch old.txt change.patch    # old.txt now equals new.txt
 ```
-The file holds the original bytes, whatever the encoding. On screen, text that is not
+The file holds the original bytes, also of latin-1 text. On screen, text that is not
 UTF-8 is converted, so do not redirect that output to make a patch. Differences ignored
-with `-w` or `-i` are not in the patch, and a diff made with `-b` cannot be applied.
+with `-w` or `-i` are not in the patch, and a diff made with `-b` or of UTF-16 files
+cannot be applied.
 
 ### Side-by-Side
 Visual side-by-side comparison
