@@ -53,7 +53,7 @@ machine. Understand what that means before pointing it at anything sensitive:
 
 - **File access.** Tools can read and write files **under the directory you launch
   it from** (the sandbox is rooted at your current working directory). Paths outside
-  that root are rejected, and known secret files (`.env`, `*.pem`, `id_*`, `.netrc`)
+  that root are rejected, and known secret files (`.env`, `*.env`, `*.pem`, `id_*`, `.netrc`, …)
   are refused by the generic file tools — but everything else under the cwd is fair
   game. **Run it from a dedicated scratch directory that contains no credentials.**
 - **Network access.** The API-tester tool can make outbound HTTP(S) requests. Requests

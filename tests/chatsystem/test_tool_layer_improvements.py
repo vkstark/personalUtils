@@ -9,8 +9,10 @@ stub_tool), so the executor's own handling is still exercised for real.
 
 import pytest
 
+from ChatSystem.tools import tool_executor
 from ChatSystem.tools.tool_executor import ToolExecutor
 from ChatSystem.tools.tool_result import ToolStatus
+from tools.TodoExtractor.todo_extractor import TodoExtractor
 
 
 @pytest.fixture(autouse=True)
@@ -65,3 +67,69 @@ class TestValuesAreNotFlags:
         found = executor.execute("manage_code_snippets", {"action": "search", "query": "--dry"})
         assert found.status == ToolStatus.SUCCESS, found.stderr
         assert "Found 1 snippet" in found.stdout
+
+
+class TestSecretFilesStayPrivate:
+    """Secret files must not reach the model through scans or unusual names."""
+
+    @pytest.mark.parametrize("secret, options", [
+        ("server.pem", {"extensions": [".pem"]}),
+        ("server.pem", {"extensions": ["pem"], "recursive": False}),
+        ("prod.env", {"extensions": [".ENV"]}),
+        (".env.local", {"extensions": [".local"]}),
+        # The default extensions reach these
+        (".env.json", {}), (".env.yaml", {}), (".env.sh", {}), (".env.txt", {}), (".env-prod.txt", {}),
+        (".env.json", {"extensions": []}),
+    ])
+    def test_todo_scan_cannot_read_secrets(self, tmp_path, secret, options):
+        (tmp_path / secret).write_text("# OPENAI_API_KEY=sk-hunter2\n// OPENAI_API_KEY=sk-hunter2\n")
+        result = ToolExecutor(sandbox_root=str(tmp_path)).execute("extract_todos", {
+            "path": str(tmp_path), "keywords": ["OPENAI_API_KEY"], **options,
+        })
+        assert "hunter2" not in (result.stdout or "")
+        assert result.error_type == "SecurityError"
+        assert secret in result.error_message
+
+    def test_todo_scan_cannot_read_a_secret_through_a_link(self, tmp_path):
+        (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-hunter2\n")
+        try:
+            (tmp_path / "config.txt").symlink_to(".env")
+            (tmp_path / "notes.txt").symlink_to("config.txt")
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks unavailable")
+        result = ToolExecutor(sandbox_root=str(tmp_path)).execute(
+            "extract_todos", {"path": str(tmp_path), "keywords": ["OPENAI_API_KEY"]})
+        assert "hunter2" not in (result.stdout or "")
+        assert result.error_type == "SecurityError"
+        assert "hunter2" not in (result.stdout or "")
+        assert result.error_type == "SecurityError"
+
+    @pytest.mark.parametrize("secret", ["SERVER.PEM", "prod.env", ".npmrc", ".git-credentials"])
+    def test_secret_names_are_recognised(self, tmp_path, secret):
+        (tmp_path / secret).write_text("token=hunter2\n")
+        (tmp_path / "empty.txt").write_text("")
+        result = ToolExecutor(sandbox_root=str(tmp_path)).execute("compare_files", {
+            "file1": str(tmp_path / "empty.txt"), "file2": str(tmp_path / secret),
+        })
+        assert "hunter2" not in (result.stdout or "")
+        assert result.error_type == "SecurityError"
+
+    def test_scan_is_only_refused_for_a_file_it_would_read(self, tmp_path):
+        (tmp_path / "node_modules").mkdir()
+        (tmp_path / "node_modules" / ".env.json").write_text("{}")
+        (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-hunter2\n")
+        (tmp_path / "app.py").write_text("# TODO: rotate\n")
+        executor = ToolExecutor(sandbox_root=str(tmp_path))
+        assert "rotate" in executor.execute("extract_todos", {"path": str(tmp_path)}).stdout
+        # The same file outside node_modules is read, so then the scan is refused
+        (tmp_path / ".env.json").write_text("{}")
+        assert executor.execute("extract_todos", {"path": str(tmp_path)}).error_type == "SecurityError"
+
+    def test_guard_knows_what_the_scan_reads(self):
+        """If TodoExtractor's defaults change, the executor's copy must follow."""
+        assert set(tool_executor._TODO_EXTENSIONS) == set(TodoExtractor.DEFAULT_EXTENSIONS)
+        assert tool_executor._TODO_SKIPPED_DIRS == set(TodoExtractor.DEFAULT_EXCLUDE_DIRS)
+
+    def test_unusable_path_is_an_error_result(self):
+        for arguments in ({"path": "a\x00b"}, {"path": "a\x00b", "extensions": [".py"]}):
+            assert ToolExecutor().execute("extract_todos", arguments).status == ToolStatus.ERROR
