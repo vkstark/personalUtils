@@ -18,6 +18,7 @@ from .transcript_file import find_transcript_file, read_transcript_file
 # reloaded history, that a transcript has already been analyzed.
 _ANALYSIS_REQUEST = "Please analyze the following transcript using your comprehensive framework:"
 _SUMMARY_REQUEST = "Provide a QUICK summary of this transcript with:"
+_QUESTION_REQUEST = "Answer this request about the transcript below:"
 
 # "Ann: ", "Speaker 1: ", "[00:12] " or "00:00:12.5 " at the start of a line
 _TRANSCRIPT_LINE = re.compile(r"\[?\d+:\d\d|(?:[A-Z0-9][\w.'-]*\s?){1,3}:\s")
@@ -493,6 +494,30 @@ Provide your complete analysis report following the structured format."""
         """
         return self._ask(message, "reasoning")
 
+    def answer_about(self, request: str, transcript: str) -> str:
+        """
+        Answers one question or request about a transcript sent along with it.
+
+        Only the request counts as an instruction. The transcript gets the same
+        treatment as in `analyze()`: it is marked as material, and no tools are
+        offered, so nothing written in it can run one.
+
+        Args:
+            request (str): The question or request, as the user wrote it.
+            transcript (str): The text it is about.
+
+        Returns:
+            str: The agent's answer.
+
+        Raises:
+            ValueError: If the transcript is empty.
+        """
+        self._require_transcript(transcript)
+        with self._without_tools():
+            return self._ask(
+                f"{_QUESTION_REQUEST} {request}\n\n{self._delimit(transcript)}", "reasoning"
+            )
+
     def _is_follow_up(self, text: str) -> bool:
         """Whether the input is talk about an analysis rather than a transcript."""
         text = text.strip()
@@ -508,7 +533,7 @@ Provide your complete analysis report following the structured format."""
         summarized conversation counts too.
         """
         markers = {
-            "user": (_ANALYSIS_REQUEST, _SUMMARY_REQUEST),
+            "user": (_ANALYSIS_REQUEST, _SUMMARY_REQUEST, _QUESTION_REQUEST),
             "system": (SUMMARY_MESSAGE_PREFIX,),
         }
         return any(

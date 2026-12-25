@@ -42,7 +42,24 @@ Edit `config.yaml` to customize tools and behavior.
 
 ```bash
 python -m ChatSystem
+python -m ChatSystem --session work --agent teacher   # start in a named session / with another agent
 ```
+
+### 4. Ask from a Script
+
+`-p` answers one prompt and exits. Piped text is added to the prompt, only the answer goes to
+stdout, and the exit code is non-zero if there is no answer.
+
+```bash
+git diff | python -m ChatSystem -p "Review this change" > review.md
+python -m ChatSystem -a analyzer -p "" < interview.txt                       # full analysis
+python -m ChatSystem -a analyzer -p "What did Bob promise?" < interview.txt  # one question
+python -m ChatSystem -s work -p "Which deadlines did I mention?"
+```
+
+Without `--session` nothing is saved and earlier chats are not sent. With it, the prompt continues
+that session (`default` is the main history). `-p` reads piped input to its end, so inside a
+`while read` loop give it `< /dev/null`, or the first call swallows the rest of the list.
 
 ---
 
