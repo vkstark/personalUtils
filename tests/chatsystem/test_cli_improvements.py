@@ -247,3 +247,34 @@ class TestMultiLinePaste:
         turns = self._chat(env.build(), terminal, "Alice: hi\nBob: hello\n\nAlice: bye")
 
         assert turns == ["Alice: hi\nBob: hello\n\nAlice: bye"]
+
+
+class TestFailedAgentSwitch:
+    """A switch that fails leaves the previous agent fully in charge."""
+
+    def test_conversation_stays_in_its_history_file(self, env, type_in, capsys):
+        config = {"agents": {"framework_teacher": {"model": "gpt-typo"}}}
+        cli = env.build(config)
+        type_in("one", "/agent teacher", "two", "/agent teacher", "three", "/agent analyzer", "four")
+
+        cli.run()
+
+        assert "another ChatSystem" not in capsys.readouterr().out
+        assert [p for p in env.home.rglob("*") if p.is_file()] == [env.history]
+        restarted = "\n".join(contents(env.build(config)))
+        assert all(f"\n{word}\n" in restarted for word in ("one", "two", "three", "four"))
+
+    @pytest.mark.parametrize("auto_save", [True, False])
+    def test_previous_agent_keeps_working(self, env, type_in, auto_save):
+        cli = env.build({
+            "conversation": {"auto_save_history": auto_save},
+            "agents": {"framework_teacher": {"model": "gpt-typo"}},
+        })
+        env.openai.reply = "still here"
+        type_in("/agent teacher", "are you there?")
+
+        cli.run()
+
+        assert "Error switching agent" in output(cli)
+        assert "still here" in output(cli)
+        assert sum(c.startswith("[Agent Persona: task_executor]") for c in contents(cli)) == 1
