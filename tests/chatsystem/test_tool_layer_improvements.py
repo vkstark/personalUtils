@@ -7,11 +7,14 @@ need the network or a deliberate failure, a stub script stands in for it (see
 stub_tool), so the executor's own handling is still exercised for real.
 """
 
+import http.server
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import textwrap
+import threading
 
 import pytest
 
@@ -19,6 +22,7 @@ from ChatSystem.tools import tool_executor
 from ChatSystem.tools.tool_executor import ToolExecutor
 from ChatSystem.tools.tool_registry import ToolRegistry
 from ChatSystem.tools.tool_result import ToolStatus
+from tools.APITester.api_tester import APITester
 from tools.TodoExtractor.todo_extractor import TodoExtractor
 
 
@@ -440,3 +444,61 @@ class TestChildStreams:
         done = subprocess.run([sys.executable, "-c", chat], input="what I typed next\n",
                               cwd=ToolExecutor().utils_dir, capture_output=True, encoding="utf-8")
         assert "next message: what I typed next" in done.stdout, done.stdout + done.stderr
+
+
+class TestSsrfGuard:
+    """test_api_endpoint must refuse internal targets and never raise on a bad URL."""
+
+    @pytest.mark.parametrize("url", ["http://100.100.100.200/latest/meta-data/", "http://100.64.0.7:8080/"])
+    def test_shared_address_space_is_internal(self, monkeypatch, url):
+        def no_subprocess(*args, **kwargs):
+            raise AssertionError("the request was sent")
+        monkeypatch.setattr(tool_executor.subprocess, "run", no_subprocess)
+        result = ToolExecutor().execute("test_api_endpoint", {"url": url})
+        assert result.error_type == "SecurityError"
+        assert "internal" in result.error_message
+
+    @pytest.mark.parametrize("internal", ["100.100.100.200", "100.64.0.7", "[::ffff:100.64.0.7]"])
+    def test_redirect_into_shared_address_space_is_refused(self, monkeypatch, internal):
+        """The executor sees only the first URL; APITester must check where it leads."""
+        class Site(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://{internal}/latest/meta-data/")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"cloud credentials")
+
+            def log_message(self, *args):
+                pass
+
+        connect = socket.create_connection
+        with http.server.HTTPServer(("127.0.0.1", 0), Site) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+
+            def connect_to_site(address, *args, **kwargs):
+                """Stand in for the internet: look the host up, then reach the local site."""
+                socket.getaddrinfo(address[0], address[1])
+                with monkeypatch.context() as unguarded:
+                    unguarded.setattr(socket, "getaddrinfo", lookup)
+                    return connect(server.server_address)
+
+            lookup = socket.getaddrinfo
+            monkeypatch.setattr(socket, "create_connection", connect_to_site)
+            monkeypatch.setenv("no_proxy", "*")
+            tester = APITester(colors=False)
+            direct = tester.request("http://8.8.4.4/latest/meta-data/")
+            redirected = tester.request("http://8.8.4.4/redirect")
+            server.shutdown()
+        assert direct.get("body") == "cloud credentials", direct  # the stand-in works
+        assert "cloud credentials" not in str(redirected)
+        assert "Refusing to connect" in redirected["error"]
+
+    @pytest.mark.parametrize("url", ["http://[::1/", "http://api..example.com/", f"http://{'a' * 64}.com/"])
+    def test_malformed_url_is_a_tool_error_not_an_exception(self, url):
+        result = ToolExecutor().execute("test_api_endpoint", {"url": url})
+        assert result.status == ToolStatus.ERROR
+        assert "Invalid URL" in result.error_message

@@ -61,6 +61,9 @@ def _is_blocked_ip(ip_str: str) -> bool:
     return (
         ip.is_loopback or ip.is_link_local or ip.is_private
         or ip.is_reserved or ip.is_multicast or ip.is_unspecified
+        # Shared address space (100.64.0.0/10) is neither private nor global. It
+        # holds Tailscale/CGNAT peers and Alibaba's metadata at 100.100.100.200.
+        or not ip.is_global
     )
 
 
@@ -240,7 +243,8 @@ class ToolExecutor:
 
         self.timeout = timeout
         self.sandbox_root = Path(sandbox_root).resolve() if sandbox_root else None
-        self.allowed_url_hosts = set(allowed_url_hosts or [])
+        # urlparse lower-cases hostnames, so the allow-list must be too
+        self.allowed_url_hosts = {host.lower() for host in allowed_url_hosts or []}
 
         # Map function names to utility modules
         self.function_to_util = {
@@ -341,10 +345,15 @@ class ToolExecutor:
 
     def _check_url(self, url: Optional[str]) -> Optional[str]:
         """Return an error message if `url` is an unsafe SSRF target, else None."""
-        parsed = urlparse(url or "")
+        try:
+            parsed = urlparse(url or "")
+        except ValueError as e:  # e.g. unbalanced IPv6 brackets
+            return f"Invalid URL {url!r}: {e}"
         if parsed.scheme not in ("http", "https"):
             return f"Only http/https URLs are allowed (got scheme '{parsed.scheme or 'none'}')"
         host = parsed.hostname or ""
+        if not host:
+            return f"Invalid URL {url!r}: no host"
         if host in self.allowed_url_hosts:
             return None
         # Block literal private IPs and hostnames that resolve to them
@@ -354,6 +363,8 @@ class ToolExecutor:
             resolved_ips = {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
         except (socket.gaierror, OSError):
             return None  # let the subprocess surface DNS failures
+        except UnicodeError:  # empty or over-long hostname label
+            return f"Invalid URL {url!r}: malformed hostname"
         for ip in resolved_ips:
             if _is_blocked_ip(ip):
                 return f"Refusing to call host '{host}' which resolves to a private/internal address ({ip})"
