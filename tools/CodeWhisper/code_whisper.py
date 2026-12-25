@@ -15,8 +15,9 @@ import json
 import re
 import fnmatch
 import tokenize
+from collections import deque
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, Iterator, List, Optional, Tuple, Union
 from dataclasses import dataclass, asdict
 
 # Never scanned below the given path; each matches one complete path component
@@ -192,6 +193,22 @@ class PythonAnalyzer:
             + [source_lines[last].encode('utf-8')[:node.end_col_offset].decode('utf-8')]
         )
 
+    @staticmethod
+    def _walk_function_scope(func: Union[ast.FunctionDef, ast.AsyncFunctionDef]) -> Iterator[ast.AST]:
+        """Breadth-first walk of a function body (like ast.walk) that does not enter
+        nested functions: those get their own FunctionInfo, and only their decorators
+        and defaults run as part of this function."""
+        todo = deque(func.body)
+        while todo:
+            node = todo.popleft()
+            yield node
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                todo.extend(node.decorator_list)
+                todo.extend(node.args.defaults)
+                todo.extend(default for default in node.args.kw_defaults if default)
+            else:
+                todo.extend(ast.iter_child_nodes(node))
+
     def _analyze_function_body(self, node: ast.AST, source_lines: List[str]) -> Tuple[int, List[str], List[str], List[str], List[str]]:
         """Single-pass traversal to calculate complexity, calls, prints, logs, and handled errors"""
         complexity = 1
@@ -200,7 +217,7 @@ class PythonAnalyzer:
         logs = []
         handled_exceptions = []
 
-        for child in ast.walk(node):
+        for child in self._walk_function_scope(node):
             if isinstance(child, (ast.If, ast.While, ast.For, ast.AsyncFor)):
                 complexity += 1
             elif isinstance(child, ast.ExceptHandler):

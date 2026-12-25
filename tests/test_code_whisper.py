@@ -220,3 +220,32 @@ class TestExcludeOption:
             args = ["." if a.endswith("path/to/project") else a for a in args]
             proc = run(*args, cwd=project)
             assert proc.returncode == 0, (args, proc.stderr)
+
+
+class TestNestedFunctions:
+    def test_outer_function_excludes_nested_body(self, tmp_path):
+        info = analyze(tmp_path, (
+            "def outer(x):\n"
+            "    if x:\n"
+            "        load(x)\n"
+            "    @register(x)\n"
+            "    def inner(y):\n"
+            "        try:\n"
+            "            if y and x:\n"
+            "                print('in')\n"
+            "        except ValueError:\n"
+            "            logger.error('no')\n"
+            "    return inner\n"
+        ))[1]
+        outer, inner = info["functions"]
+        assert (outer["complexity"], inner["complexity"]) == (2, 4)
+        assert info["complexity_score"] == 6
+        assert sorted(outer["calls_made"]) == ["load", "register"]
+        assert outer["prints"] == outer["logs"] == outer["errors_handled"] == []
+        assert inner["prints"] == ["print('in')"]
+
+    def test_decorators_and_defaults_are_not_calls_of_the_function(self, tmp_path):
+        source = '@app.route("/")\ndef index(now=clock()):\n    return render(now)\n'
+        func = analyze(tmp_path, source)[1]["functions"][0]
+        assert func["calls_made"] == ["render"]
+        assert func["decorators"] == ["app.route('/')"]
