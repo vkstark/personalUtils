@@ -55,6 +55,9 @@ python analyzer.py [options]
 | `--stats-only`           | Show summary stats only                          |
 | `--no-color`             | Disable colored terminal output                  |
 | `--version`              | Show version number                              |
+
+With `--format json` or `--format markdown`, stdout contains only the report; progress messages go to stderr, so the output can be piped straight into `jq` or redirected to a file.
+
 <br></br>
 # 📄 License<br>
 MIT License © [Vishal Kumar]

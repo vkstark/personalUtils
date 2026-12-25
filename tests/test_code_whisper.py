@@ -62,3 +62,28 @@ class TestScanScope:
         assert list(data["files"]) == [os.path.join("proj", "app.py")]
         data = report(root, "--exclude", "checks")
         assert scanned(data, root) == ["app.py", "build/b.py", "gen/c.py"]
+
+
+class TestJsonOutput:
+    def test_stdout_is_pure_json(self, tmp_path):
+        (tmp_path / "a.py").write_text("def hello():\n    pass\n")
+        for target in (tmp_path, tmp_path / "a.py"):
+            proc = run(target, "--format", "json")
+            assert proc.returncode == 0
+            assert json.loads(proc.stdout)["statistics"]["total_functions"] == 1
+        assert run(tmp_path, "--format", "markdown").stdout.startswith(b"# ")
+
+    def test_chat_tool_gets_a_structured_payload(self, tmp_path):
+        from ChatSystem.tools.tool_executor import ToolExecutor
+        (tmp_path / "a.py").write_text("def hello():\n    pass\n")
+        result = ToolExecutor().execute("analyze_python_code", {"path": str(tmp_path), "format": "json"})
+        assert result.structured_payload["statistics"]["files_analyzed"] == 1
+
+    def test_empty_directory_still_produces_a_report(self, tmp_path):
+        (tmp_path / "empty").mkdir()
+        proc = run(tmp_path / "empty", "--format", "json")
+        assert proc.returncode == 0
+        assert json.loads(proc.stdout)["files"] == {}
+        out = tmp_path / "report.json"
+        assert run(tmp_path / "empty", "--format", "json", "-o", out).returncode == 0
+        assert json.loads(out.read_text())["statistics"]["files_analyzed"] == 0

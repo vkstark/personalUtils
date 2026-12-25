@@ -1160,6 +1160,9 @@ Examples:
     
     args = parser.parse_args()
     
+    # Progress messages must not end up inside a machine-readable report on stdout
+    status = sys.stdout if args.format == 'terminal' else sys.stderr
+    
     try:
         # Create analyzer
         analyzer = PythonAnalyzer(
@@ -1174,7 +1177,7 @@ Examples:
         
         # Debug: Print what we're analyzing
         if args.path != '.':
-            print(f"Analyzing: {args.path}")
+            print(f"Analyzing: {args.path}", file=status)
         
         # Analyze
         path = Path(args.path)
@@ -1203,12 +1206,13 @@ Examples:
                 analyzer.stats['syntax_errors'] = 1
         else:
             # Directory analysis
-            print(f"Searching for {args.pattern} files...")
+            print(f"Searching for {args.pattern} files...", file=status)
             results = analyzer.analyze_directory(str(path), args.pattern, args.exclude)
         
         if not results:
-            print("No Python files found to analyze.")
-            return
+            print("No Python files found to analyze.", file=status)
+            if args.format == 'terminal':
+                return
         
         # Format and display results
         if args.stats_only:
@@ -1233,7 +1237,7 @@ Examples:
                 else:
                     with open(args.output, 'w', encoding='utf-8') as f:
                         f.write(output)
-                print(f"Analysis saved to: {args.output}")
+                print(f"Analysis saved to: {args.output}", file=status)
             else:
                 print(output)
     
