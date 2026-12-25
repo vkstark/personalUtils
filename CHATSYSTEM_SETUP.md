@@ -40,6 +40,12 @@ python ChatSystem/examples/basic_chat.py
 python -m ChatSystem
 ```
 
+To work on files elsewhere, start it from that directory. `.env` and `config.yaml` are read
+from there if present, otherwise from this project, so the key can stay here:
+```bash
+cd ~/scratch && PYTHONPATH=/path/to/personalUtils python -m ChatSystem
+```
+
 ## 🔒 Security & Costs (read before first run)
 
 This is a local, single-user tool that lets an LLM drive real utilities on your

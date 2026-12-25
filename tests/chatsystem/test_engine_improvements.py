@@ -8,6 +8,11 @@ replies built from the SDK's own response models.
 """
 
 import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
@@ -18,6 +23,7 @@ from ChatSystem.core.conversation import ConversationManager
 from ChatSystem.tools.tool_registry import ToolRegistry
 from ChatSystem.tools.tool_result import ToolExecutionResult, ToolStatus
 
+REPO = Path(__file__).resolve().parents[2]
 TOOLS = [{"type": "function", "function": {"name": "scan", "description": "d", "parameters": {}}}]
 
 
@@ -257,3 +263,40 @@ class TestEnabledTools:
         settings = settings_from_yaml(tmp_path, "tools:\n  enabled: CodeWhisper\n")
         with pytest.raises(ValueError, match="tools.enabled must be a list"):
             settings.get_enabled_tools()
+
+
+class TestRunFromAnotherDirectory:
+    @staticmethod
+    def run_probe(project, cwd):
+        """Load the settings of a copy of the project in a fresh process started in `cwd`."""
+        code = (
+            "import json; from ChatSystem.core.config import get_settings; s = get_settings(); "
+            "print(json.dumps([s.openai_api_key, s.model_name, len(s.get_enabled_tools()), "
+            "s.get_agent_config_for('task_executor')['model']]))"
+        )
+        env = {
+            k: v for k, v in os.environ.items()
+            if k.lower() not in Settings.model_fields  # settings leaking in from the developer's shell
+        }
+        env.update(PYTHONPATH=str(project), HOME=str(cwd))
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=cwd, env=env, capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    def test_key_tools_and_models_come_from_the_project(self, tmp_path):
+        project, scratch = tmp_path / "personalUtils", tmp_path / "scratch"
+        scratch.mkdir()
+        shutil.copytree(REPO / "ChatSystem", project / "ChatSystem")
+        (project / ".env").write_text("OPENAI_API_KEY=sk-project\nMODEL_NAME=gpt-4.1\n")
+        (project / "config.yaml").write_text(
+            "tools:\n  enabled: [CodeWhisper, FileDiff]\n"
+            "agents:\n  task_executor:\n    model: o3-mini\n"
+        )
+        assert self.run_probe(project, scratch) == ["sk-project", "gpt-4.1", 2, "o3-mini"]
+
+        # Files in the working directory still take precedence
+        (scratch / ".env").write_text("MODEL_NAME=gpt-4o-mini\n")
+        (scratch / "config.yaml").write_text("tools:\n  enabled: [CodeWhisper]\n")
+        assert self.run_probe(project, scratch) == ["sk-project", "gpt-4o-mini", 1, None]
