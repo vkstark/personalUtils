@@ -165,3 +165,16 @@ class TestOutputNeverOverwritesAnInput:
         assert "one of the compared files" in result.stderr
         assert (tmp_path / "old").read_text() == "precious 1\n"
         assert (tmp_path / "new").read_text() == "precious 2\n"
+
+
+class TestRepetitiveFiles:
+    def test_two_new_lines_around_many_equal_ones(self, diff):
+        ok = "test ... ok\n" * 300
+        result = diff(ok, "start\n" + ok + "end\n", "-m", "minimal", "-s")
+        assert "Added lines: 2" in result.stdout
+        assert "Unchanged lines: 300" in result.stdout
+
+    def test_one_new_line_near_the_top_of_a_large_file(self, diff):
+        ok = "test ... ok\n"
+        result = diff(ok * 5000, ok * 10 + "FAILED\n" + ok * 4990 + ok, "-c", "0")
+        assert result.stdout.splitlines()[2:] == ["@@ -10,0 +11,2 @@", "+FAILED", "+test ... ok"]
