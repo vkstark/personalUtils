@@ -28,8 +28,26 @@ _SENSITIVE_ENV_FRAGMENTS = ("API_KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD")
 
 # Secret files no tool should surface to the model. manage_env_files is the one
 # exception: it reads .env deliberately and redacts values with --hide-values.
-_SECRET_FILE_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", ".pgpass"}
-_SECRET_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+# Names are compared case-insensitively: SERVER.PEM holds the same key as server.pem.
+_SECRET_FILE_NAMES = {
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk",
+    ".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".envrc",
+}
+_SECRET_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".ppk", ".env")
+
+# What a TODO scan reads. The extensions are passed to TodoExtractor explicitly, so
+# that _check_scan_extensions judges exactly the files the scan will open. Keep both
+# equal to TodoExtractor's own defaults (a test compares them).
+_TODO_EXTENSIONS = (
+    ".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".c", ".cpp", ".h", ".hpp",
+    ".go", ".rs", ".rb", ".php", ".sh", ".bash", ".zsh",
+    ".css", ".scss", ".sass", ".less", ".html", ".xml", ".md", ".txt",
+    ".yaml", ".yml", ".json", ".toml",
+)
+_TODO_SKIPPED_DIRS = {
+    ".git", "node_modules", "__pycache__", ".venv", "venv",
+    "dist", "build", ".next", ".nuxt", "target",
+}
 
 
 def _is_blocked_ip(ip_str: str) -> bool:
@@ -46,14 +64,26 @@ def _is_blocked_ip(ip_str: str) -> bool:
 
 def _is_secret_file(resolved: Path) -> bool:
     """True if the path names a credentials/secrets file (.env, keys, etc.)."""
-    name = resolved.name
-    if name == ".env" or name.startswith(".env."):
+    name = resolved.name.lower()
+    if name == ".env" or name.startswith((".env.", ".env-", ".env_")):
         return True
     if name in _SECRET_FILE_NAMES:
         return True
-    if resolved.suffix in _SECRET_FILE_SUFFIXES:
-        return True
-    return False
+    return name.endswith(_SECRET_FILE_SUFFIXES)
+
+
+def _opens_secret_file(file: Path) -> bool:
+    """True if reading `file` reads a secret, by its own name or through a link."""
+    try:
+        return _is_secret_file(file) or (file.is_symlink() and _is_secret_file(file.resolve()))
+    except (OSError, RuntimeError):  # a link loop cannot be opened either
+        return False
+
+
+def _dotted_extension(ext: str) -> str:
+    """'py' and '*.py' mean '.py'. An empty extension (no-suffix files) is kept."""
+    bare = ext.lstrip("*.")
+    return f".{bare}" if bare else ext
 
 
 def _child_env() -> Dict[str, str]:
@@ -204,8 +234,34 @@ class ToolExecutor:
             # These become bare positionals
             if key in ("method", "action", "command") and str(value).startswith("-"):
                 return f"Argument '{key}' may not start with '-': {value!r}"
+        if function_name == "extract_todos":
+            return self._check_scan_extensions(args)
         if function_name == "test_api_endpoint":
             return self._check_url(args.get("url"))
+        return None
+
+    def _check_scan_extensions(self, args: Dict[str, Any]) -> Optional[str]:
+        """
+        Refuse a TODO scan that would open a secret file.
+
+        Keywords are free-form, so {"keywords": ["API_KEY"]} prints the matching
+        lines of any file the scan reads, such as .env.yaml or a link to .env.
+        """
+        extensions = {_dotted_extension(str(ext)).lower() for ext in args.get("extensions") or _TODO_EXTENSIONS}
+        try:
+            for root, dirs, files in os.walk(Path(args.get("path") or ".").resolve()):
+                dirs[:] = [d for d in dirs if d not in _TODO_SKIPPED_DIRS and not d.startswith(".")]
+                for name in files:
+                    file = Path(root, name)
+                    if os.path.splitext(name)[1].lower() in extensions and _opens_secret_file(file):
+                        return (
+                            f"Refusing to scan: it would expose the secret file '{file}'. Narrow the "
+                            "path, or pass only extensions that do not match that file."
+                        )
+                if not args.get("recursive", True):
+                    break
+        except (OSError, RuntimeError, ValueError) as e:  # null byte, link loop, ...
+            return f"Cannot check '{args.get('path')}' for secret files: {e}"
         return None
 
     def execute(self, function_name: str, arguments: Dict[str, Any]) -> ToolExecutionResult:
@@ -489,8 +545,7 @@ class ToolExecutor:
             # TodoExtractor uses --no-recursive flag (inverted logic)
             if not args.get("recursive", True):
                 cmd.append("--no-recursive")
-            if args.get("extensions"):
-                cmd.extend(["--extensions"] + args["extensions"])
+            cmd.extend(["--extensions"] + (args.get("extensions") or list(_TODO_EXTENSIONS)))
             if args.get("keywords"):
                 cmd.extend(["--tags"] + args["keywords"])  # TodoExtractor uses --tags, not --keywords
             cmd.append("--no-color")
