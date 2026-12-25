@@ -133,3 +133,32 @@ class TestSecretFilesStayPrivate:
     def test_unusable_path_is_an_error_result(self):
         for arguments in ({"path": "a\x00b"}, {"path": "a\x00b", "extensions": [".py"]}):
             assert ToolExecutor().execute("extract_todos", arguments).status == ToolStatus.ERROR
+
+
+class TestSandboxRootIsWorkingDirectory:
+    """Relative and omitted paths must mean the sandbox root, not the caller's cwd."""
+
+    @pytest.fixture
+    def executor(self, tmp_path, monkeypatch):
+        root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
+        root.mkdir()
+        elsewhere.mkdir()
+        (root / "inside.py").write_text("# TODO: inside work\n")
+        (elsewhere / "private.py").write_text("x = 1\n")
+        (elsewhere / ".env").write_text("OUTSIDE_VARIABLE=1\n")
+        monkeypatch.chdir(elsewhere)
+        return ToolExecutor(sandbox_root=str(root))
+
+    def test_omitted_path_does_not_list_the_callers_directory(self, executor):
+        result = executor.execute("visualize_directory_tree", {})
+        assert "private.py" not in result.stdout
+        assert "inside.py" in result.stdout
+
+    def test_omitted_env_path_does_not_read_the_callers_env(self, executor):
+        result = executor.execute("manage_env_files", {"action": "parse"})
+        assert "OUTSIDE_VARIABLE" not in result.stdout
+
+    def test_relative_path_is_looked_up_in_the_root(self, executor):
+        result = executor.execute("extract_todos", {"path": "inside.py"})
+        assert result.status == ToolStatus.SUCCESS, result.error_message
+        assert "inside work" in result.stdout
