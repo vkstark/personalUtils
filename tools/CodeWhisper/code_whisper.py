@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 from dataclasses import dataclass, asdict
 
-# Never scanned unless --exclude replaces them; each matches one complete path component
+# Never scanned below the given path; each matches one complete path component
 DEFAULT_EXCLUDES = ('__pycache__', '.git', '.venv', 'venv', '*.pyc', '*.pyo')
 
 # Color codes for terminal output
@@ -607,7 +607,10 @@ class PythonAnalyzer:
     
     def analyze_directory(self, directory: Union[str, Path], pattern: str = "*.py", 
                          exclude_patterns: Union[List[str], None] = None) -> Dict[str, FileAnalysis]:
-        """Analyze all Python files in a directory"""
+        """Analyze all Python files in a directory.
+
+        exclude_patterns are applied in addition to DEFAULT_EXCLUDES.
+        """
         directory = Path(directory)
         results = {}
         
@@ -622,14 +625,14 @@ class PythonAnalyzer:
         def should_exclude(file_path: Path) -> bool:
             """Check if file should be excluded based on patterns"""
             file_name = file_path.name
-            if not exclude_patterns:
-                return any(fnmatch.fnmatch(file_name, default) for default in DEFAULT_EXCLUDES)
+            if any(fnmatch.fnmatch(file_name, default) for default in DEFAULT_EXCLUDES):
+                return True
             
             # Match below the scanned directory only: where the project itself
             # lives must not decide what gets analyzed
             full_path = str(file_path)
             rel_path = './' + file_path.relative_to(directory).as_posix()
-            for pattern in exclude_patterns:
+            for pattern in exclude_patterns or []:
                 if matches(file_name, pattern) or matches(rel_path, pattern):
                     return True
                 # Patterns spelled with the scanned directory, e.g. "proj/build"
@@ -1153,10 +1156,10 @@ def main():
 Examples:
   %(prog)s                          # Analyze current directory
   %(prog)s /path/to/project         # Analyze specific directory
-  %(prog)s -d --complexity          # Detailed output with complexity
+  %(prog)s -d                       # Detailed output
   %(prog)s --format json -o report.json    # JSON output to file
   %(prog)s --format markdown -o README.md  # Markdown documentation
-  %(prog)s --exclude "test_*" "migrations"  # Exclude test files and migrations
+  %(prog)s --exclude "test_*" --exclude "migrations"  # Exclude test files and migrations
   %(prog)s --function-definitions    # Include full function definitions
         """)
     
@@ -1183,7 +1186,8 @@ Examples:
     parser.add_argument('--pattern', default='*.py', metavar='PATTERN',
                        help='File pattern to match (default: *.py)')
     parser.add_argument('--exclude', action='append', metavar='PATTERN',
-                       help='Exclude files matching pattern (can be used multiple times)')
+                       help='Exclude files matching pattern, on top of .git, venv, .venv and '
+                            '__pycache__ (can be used multiple times)')
     
     # Output options
     parser.add_argument('--format', choices=['terminal', 'json', 'markdown'],

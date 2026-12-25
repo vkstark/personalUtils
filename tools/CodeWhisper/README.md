@@ -22,7 +22,7 @@ This tool scans Python files or directories to extract meaningful insights from 
 <br></br>
 # 🧪 Usage
 ```bash
-python analyzer.py [options]
+python code_whisper.py [options]
 ```
 
 <br></br>
@@ -30,13 +30,13 @@ python analyzer.py [options]
 
 | Command                                              | Description                       |
 | ---------------------------------------------------- | --------------------------------- |
-| `python analyzer.py`                                 | Analyze current directory         |
-| `python analyzer.py path/to/project`                 | Analyze a specific directory      |
-| `python analyzer.py -d`                              | Show detailed analysis            |
-| `python analyzer.py --format json -o report.json`    | Save results in JSON format       |
-| `python analyzer.py --format markdown -o README.md`  | Export as Markdown documentation  |
-| `python analyzer.py --exclude "test_*" "migrations"` | Exclude specific file patterns    |
-| `python analyzer.py --function-definitions`          | Include full function definitions |
+| `python code_whisper.py`                                 | Analyze current directory         |
+| `python code_whisper.py path/to/project`                 | Analyze a specific directory      |
+| `python code_whisper.py -d`                              | Show detailed analysis            |
+| `python code_whisper.py --format json -o report.json`    | Save results in JSON format       |
+| `python code_whisper.py --format markdown -o README.md`  | Export as Markdown documentation  |
+| `python code_whisper.py --exclude "test_*" --exclude "migrations"` | Exclude specific file patterns    |
+| `python code_whisper.py --function-definitions`          | Include full function definitions |
 
 <br></br>
 # 🎛️ Options
@@ -49,7 +49,7 @@ python analyzer.py [options]
 | `--no-prints-logs`       | Skip print/log analysis                          |
 | `--function-definitions` | Include full function bodies                     |
 | `--pattern *.py`         | File pattern to match                            |
-| `--exclude PATTERN`      | Exclude pattern (repeatable)                     |
+| `--exclude PATTERN`      | Exclude pattern (repeatable), on top of `.git`, `venv`, `.venv` and `__pycache__` |
 | `--format`               | Output format: `terminal`, `json`, or `markdown` |
 | `-o FILE`                | Output file path                                 |
 | `--stats-only`           | Show summary stats only (works with `--format` and `-o`) |
