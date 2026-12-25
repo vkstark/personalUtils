@@ -112,3 +112,43 @@ class TestLineEndingsAndEncodingsAreDifferences:
     def test_encoding_change_next_to_other_changes_is_reported(self, diff, mode):
         result = diff(self.LATIN1 + b"1\n", self.UTF8 + b"2\n", "-m", mode)
         assert "Encodings: old is latin-1, new is utf-8" in result.stdout
+
+
+class TestUnifiedDiffIsAValidPatch:
+    def test_no_blank_lines_between_diff_lines(self, diff):
+        result = diff("1\n2\n3\n", "1\nX\n3\n")
+        assert result.stdout.splitlines() == [
+            "--- old", "+++ new", "@@ -1,3 +1,3 @@", " 1", "-2", "+X", " 3",
+        ]
+
+    @pytest.mark.parametrize("old,new", [
+        ("1\n2\n3\n", "1\nX\n3\n4\n"),
+        ("1\n2\n", "1\n2"),
+        ("1\n2", "0\n1\n2\n"),
+        ("a\r\nb\r\n", "a\r\nc\r\n"),
+        ("a\r\nb\r\n", "a\nb\n"),
+        ("x\n", "\033[31mx\033[0m\n"),
+        # Progress output: a CR that does not end a line
+        ("10%\r50%\r100%\nend\n", "10%\r60%\r100%\nend\n"),
+        # Latin-1, changed and unchanged lines; a change of encoding with and without other changes
+        (b"caf\xe9\nb\nc\nd\ne\nf\n", b"caf\xe9\nb\nc\nX\ne\nna\xefve\n"),
+        (b"caf\xe9\nb\n", "caf\u00e9\nc\n"),
+        (b"caf\xe9\n", "caf\u00e9\n"),
+    ])
+    def test_saved_diff_applies(self, diff, tmp_path, old, new):
+        # git only looks at the paths in the headers, and both have to name the target
+        assert diff(old, new, "-o", "change.patch").returncode == 1
+        patch = (tmp_path / "change.patch").read_bytes().replace(b"+++ new\n", b"+++ old\n")
+
+        applied = subprocess.run(
+            ["git", "-c", "core.autocrlf=false", "apply", "-p0", "-"],
+            cwd=tmp_path, input=patch, capture_output=True,
+            env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path.parent)},
+        )
+
+        assert applied.returncode == 0, applied.stderr
+        assert (tmp_path / "old").read_bytes() == (tmp_path / "new").read_bytes()
+
+    def test_user_is_told_when_the_output_is_not_a_patch(self, diff):
+        assert "use -o to get a patch" in diff(b"caf\xe9\n", b"th\xe9\n").stdout
+        assert "patch cannot apply it" in diff("a\n\nb\n", "a\n\nc\n", "-b", "-o", "c.patch").stderr

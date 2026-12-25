@@ -71,7 +71,8 @@ class FileDiff:
                  context_lines: int = 3,
                  colors: bool = True,
                  show_line_numbers: bool = True,
-                 tab_size: int = 4):
+                 tab_size: int = 4,
+                 exact_bytes: bool = False):
 
         self.ignore_whitespace = ignore_whitespace
         self.ignore_blank_lines = ignore_blank_lines
@@ -80,6 +81,9 @@ class FileDiff:
         self.colors = colors and self._supports_color()
         self.show_line_numbers = show_line_numbers
         self.tab_size = tab_size
+        # For saving patches: unified and context output holds the original bytes
+        # of each file, readable by encoding it as UTF-8 with 'surrogateescape'
+        self.exact_bytes = exact_bytes
         self._show_cr = self._show_missing_newline = self._show_bom = False
 
         # Statistics
@@ -167,6 +171,10 @@ class FileDiff:
             text = text[:max(width - 3 - len(mark), 0)] + "..."
         return text + mark
 
+    def _keep_bytes(self, lines: List[str], encoding: str) -> List[str]:
+        """Turn lines into the form described at exact_bytes"""
+        return [line.encode(encoding).decode('utf-8', 'surrogateescape') for line in lines]
+
     def _ignores_anything(self) -> bool:
         """Check if any option hides differences between the files"""
         return self.ignore_whitespace or self.ignore_blank_lines or self.ignore_case
@@ -213,7 +221,14 @@ class FileDiff:
         for key in self.stats:
             self.stats[key] = 0
 
+        is_patch = mode in (DiffMode.UNIFIED, DiffMode.CONTEXT)
         matcher = self._matcher(lines1, lines2)
+        if self.exact_bytes and is_patch:
+            lines1 = self._keep_bytes(lines1, encoding1)
+            lines2 = self._keep_bytes(lines2, encoding2)
+            if not self._ignores_anything():
+                matcher = self._matcher(lines1, lines2)
+
         encodings_differ = self._encodings_differ(encoding1, encoding2)
         if encodings_differ and all(opcode[0] == 'equal' for opcode in matcher.get_opcodes()):
             self.stats['total_changes'] = 1
@@ -228,7 +243,9 @@ class FileDiff:
         notes = []
         if encodings_differ:
             notes.append(f"Encodings: {file1} is {encoding1}, {file2} is {encoding2}")
-        if mode in (DiffMode.UNIFIED, DiffMode.CONTEXT):
+        if is_patch:
+            if 'latin-1' in (encoding1, encoding2) and not self.exact_bytes:
+                notes.append("Latin-1 text is shown as UTF-8 here; use -o to get a patch that applies")
             # These print the lines unchanged, so nothing in them shows the difference
             if self._show_cr:
                 crlf1 = sum(line.endswith('\r\n') for line in lines1)
@@ -265,12 +282,13 @@ class FileDiff:
         output.append(header)
         header = self._colorize(f"+++ {file2}", Colors.BRIGHT_GREEN + Colors.BOLD)
         output.append(header)
-        output.append("")
 
         def add_lines(prefix: str, lines: List[str], stat: str, color: str):
             for line in lines:
                 self.stats[stat] += 1
-                output.append(self._colorize(prefix + line, color))
+                output.append(self._colorize(prefix + line.rstrip('\n'), color))
+                if not line.endswith('\n'):
+                    output.append("\\ No newline at end of file")
 
         for group in matcher.get_grouped_opcodes(self.context_lines):
             # Hunk header
@@ -311,14 +329,15 @@ class FileDiff:
         output.append(header)
         header = self._colorize(f"--- {file2}", Colors.BRIGHT_GREEN + Colors.BOLD)
         output.append(header)
-        output.append("")
 
         def add_lines(prefix: str, lines: List[str], stat: str, color: str):
             for line in lines:
                 self.stats[stat] += 1
                 if stat != 'unchanged_lines':
                     self.stats['total_changes'] += 1
-                output.append(self._colorize(prefix + line, color))
+                output.append(self._colorize(prefix + line.rstrip('\n'), color))
+                if not line.endswith('\n'):
+                    output.append("\\ No newline at end of file")
 
         for group in matcher.get_grouped_opcodes(self.context_lines):
             tags = {opcode[0] for opcode in group}
@@ -609,9 +628,10 @@ Examples:
             ignore_blank_lines=args.ignore_blank_lines,
             ignore_case=args.ignore_case,
             context_lines=args.context,
-            colors=not args.no_color,
+            colors=not args.no_color and not args.output,
             show_line_numbers=not args.no_line_numbers,
-            tab_size=args.tab_size
+            tab_size=args.tab_size,
+            exact_bytes=bool(args.output)
         )
 
         # Check mode
@@ -643,11 +663,11 @@ Examples:
 
         # Output
         if args.output:
-            with open(args.output, 'w', encoding='utf-8', newline='') as f:
-                # Remove color codes for file output
-                import re
-                clean_output = re.sub(r'\033\[[0-9;]*m', '', diff_output)
-                f.write(clean_output)
+            if args.ignore_blank_lines and args.mode in ('unified', 'context'):
+                print("Warning: a diff made with -b leaves out blank lines, so patch cannot apply it",
+                      file=sys.stderr)
+            with open(args.output, 'wb') as f:
+                f.write((diff_output + '\n').encode('utf-8', 'surrogateescape'))
             print(f"Diff saved to: {args.output}")
         else:
             print(diff_output)
