@@ -103,3 +103,25 @@ class TestSourceEncoding:
         # Unknown declarations and undeclared legacy bytes still get analyzed
         assert analyze(tmp_path, "# coding: nonsense\nx = 1\n")[1]["global_variables"] == ["x"]
         assert analyze(tmp_path, b'x = 1\n"caf\xe9"\n')[1]["encoding"] == "latin-1"
+
+
+class TestParameters:
+    def test_every_parameter_kind_is_reported(self, tmp_path):
+        source = "def f(a, b: int = 1, /, c=2, *args, key, flag: bool = False, **kw):\n    pass\n"
+        params = analyze(tmp_path, source)[1]["functions"][0]["parameters"]
+        assert [(p["name"], p["type_annotation"], p["default_value"]) for p in params] == [
+            ("a", None, None), ("b", "int", "1"), ("c", None, "2"), ("*args", None, None),
+            ("key", None, None), ("flag", "bool", "False"), ("**kw", None, None),
+        ]
+
+    @pytest.mark.parametrize("fmt", ["terminal", "markdown"])
+    def test_signature_is_shown_as_written(self, tmp_path, fmt):
+        path = tmp_path / "sample.py"
+        path.write_text(
+            "def f(a, /, b, *, key):\n    pass\n"
+            "class C:\n    def m(self, *rest, key):\n        pass\n    def n(self, /):\n        pass\n"
+        )
+        out = run(path, "--format", fmt).stdout.decode("utf-8")
+        assert "f(a, /, b, *, key)" in out
+        assert "m(self, *rest, key)" in out
+        assert "n(self, /)" in out
