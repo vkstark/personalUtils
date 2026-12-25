@@ -110,6 +110,9 @@ ln -s $(pwd)/env_manager.py ~/bin/envman
 ./env_manager.py merge .env.base .env.dev .env.local -o .env
 ```
 
+Assignments are copied as written in the source files, so quoting, escapes and
+multi-line values (e.g. PEM keys) survive the merge.
+
 ### Switch Environments
 
 **Swap .env files:**
@@ -284,7 +287,8 @@ REDIS_URL='redis://localhost:6379/0'
 **Supported features:**
 - Comments (lines starting with #)
 - Empty lines (ignored)
-- Single and double quotes for values
+- Single and double quotes for values, which may span several lines
+- `\"` and `\\` escapes inside double quotes (single-quoted values are literal)
 - Values with spaces (must be quoted)
 - Standard KEY=VALUE format, optionally prefixed with `export`
 - UTF-8 files with or without a BOM
