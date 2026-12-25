@@ -609,6 +609,10 @@ class ChatEngine:
             # round. Runaway loops are bounded by tool_call_depth vs
             # max_tool_call_depth, enforced at the top of this method on re-entry.
             tool_params = self._build_params(model, max_tokens, temperature)
+            if "tools" in tool_params and self.tool_call_depth >= self.max_tool_call_depth:
+                # Another round would be refused, so have the model answer from
+                # the results it already has rather than end on an error.
+                tool_params["tool_choice"] = "none"
 
             self.stats["total_requests"] += 1
             response: ChatCompletion = self.client.chat.completions.create(**tool_params)
