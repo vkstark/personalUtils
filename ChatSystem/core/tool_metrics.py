@@ -126,10 +126,18 @@ class ToolMetrics:
 
     @property
     def success_rate(self) -> float:
-        """Success rate as a percentage (0-100)"""
+        """
+        Success rate as a percentage (0-100) of the calls that ran to an outcome.
+
+        MANUAL_REQUIRED calls are left out: handing an action back to the user
+        is the tool working as designed, not failing.
+        """
         if self.total_calls == 0:
             return 0.0
-        return (self.success_count / self.total_calls) * 100
+        completed = self.total_calls - self.manual_required_count
+        if completed == 0:
+            return 100.0
+        return (self.success_count / completed) * 100
 
     @property
     def error_rate(self) -> float:
