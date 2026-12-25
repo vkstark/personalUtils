@@ -288,3 +288,30 @@ class TestConflictPlanning:
         box.run("replace", "-f", "1", "-r", "12", "x1", "x12", "x122")
 
         assert box.files() == {"x1": "one", "x12": "two", "x122": "three", "x1222": "stranger"}
+
+
+class TestUndoDryRun:
+    def test_preview_changes_nothing_and_keeps_the_history(self, box):
+        box.write("a.txt", "data")
+        box.run("replace", "-f", "a", "-r", "b", "a.txt")
+
+        preview = box.run("--undo", "--dry-run")
+
+        assert box.files() == {"b.txt": "data"}
+        assert "Would revert: b.txt → a.txt" in preview.stdout
+        assert box.run("--undo").returncode == 0
+        assert box.files() == {"a.txt": "data"}
+
+    def test_preview_of_chains_and_nested_directories_matches_the_undo(self, box):
+        for i in (1, 2, 3):
+            box.write(f"DIR/SUB/F_{i}")
+        box.run("case", "-c", "lower", "-R", "--include-dirs", ".")
+        box.run("sequential", "-t", "f_{n}", "--digits", "1", "--start", "2", "dir/sub")
+
+        preview = box.run("--undo", "--dry-run")
+        assert preview.returncode == 0, preview.stdout
+        assert box.run("--undo").stdout.count("Reverted") == preview.stdout.count("Would revert") == 3
+
+        preview = box.run("--undo", "--dry-run")
+        assert preview.returncode == 0, preview.stdout
+        assert box.run("--undo").stdout.count("Reverted") == preview.stdout.count("Would revert") == 5
