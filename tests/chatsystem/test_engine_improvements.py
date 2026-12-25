@@ -7,8 +7,11 @@ Hermetic: the OpenAI client is replaced by FakeAPI, which plays back scripted
 replies built from the SDK's own response models.
 """
 
+import functools
+import io
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -16,11 +19,14 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
+from rich.console import Console
 
 from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings
 from ChatSystem.core.conversation import ConversationManager
+from ChatSystem.interface.cli import ChatCLI
 from ChatSystem.tools.tool_executor import ToolExecutor
 from ChatSystem.tools.tool_registry import ToolRegistry
 from ChatSystem.tools.tool_result import ToolExecutionResult, ToolStatus
@@ -457,3 +463,128 @@ class TestExamples:
         assert results
         assert all("outside the allowed root" in content for content in results)
         assert timeouts == [7]
+
+
+def read_all_config(settings):
+    """Every value the program reads from config.yaml."""
+    agents = ("task_executor", "transcript_analyzer", "trillionaire_futurist", "framework_teacher")
+    tasks = ("simple", "general", "long_context", "reasoning")
+    return {
+        "conversation": settings.get_conversation_config(),
+        "agent": settings.get_agent_config(),
+        "agents": [settings.get_agent_config_for(name) for name in agents],
+        "cli": settings.get_cli_config(),
+        "tools": settings.get_enabled_tools(),
+        "models": [settings.get_model_for_task(task) for task in tasks],
+    }
+
+
+def start_and_use_every_setting(settings):
+    """Start the CLI, then read what it only reads later: the other agents and `models:`."""
+    ChatCLI(settings=settings)
+    read_all_config(settings)
+
+
+def every_setting(config, path=()):
+    """The path of each value in a config, e.g. ("cli", "theme")."""
+    for key, value in config.items():
+        if isinstance(value, dict):
+            yield from every_setting(value, (*path, key))
+        else:
+            yield (*path, key)
+
+
+def yaml_with(path, value):
+    """The YAML for a file with this one setting."""
+    for key in reversed(path):
+        value = {key: value}
+    return yaml.safe_dump(value)
+
+
+SHIPPED = yaml.safe_load((REPO / "config.yaml").read_text(encoding="utf-8"))
+SHIPPED_SETTINGS = list(every_setting(SHIPPED))
+QUOTED_BOOLEANS = [
+    path for path in SHIPPED_SETTINGS
+    if isinstance(functools.reduce(dict.get, path, SHIPPED), bool)
+]
+
+
+class TestConfigValues:
+    @pytest.fixture(autouse=True)
+    def own_home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    def test_emptied_sections_and_values_mean_the_defaults(self, tmp_path):
+        defaults = read_all_config(make_settings())
+        for text in (
+            "conversation:\n  # auto_save_history: true\nmodels:\nagent:\nagents:\ncli:\n",
+            "agents:\n  task_executor:\n",
+            "conversation:\n  max_tokens_default:\nagent:\n  max_iterations:\n",
+        ):
+            assert read_all_config(settings_from_yaml(tmp_path, text)) == defaults
+
+        for path in SHIPPED_SETTINGS:
+            if path != ("tools", "enabled"):  # an emptied tool list means no tools
+                settings = settings_from_yaml(tmp_path, yaml_with(path, None))
+                assert read_all_config(settings) == defaults, path
+
+    @pytest.mark.parametrize("text, message", [
+        ("conversation: {max_tokens_default: 0}",
+         "conversation.max_tokens_default must be a whole number of at least 1, got 0"),
+        ("conversation: {max_tokens_default: '128,000'}",
+         "conversation.max_tokens_default must be a whole number of at least 1, got '128,000'"),
+        ("conversation: {summarize_threshold: 85}",
+         "conversation.summarize_threshold must be a number between 0 and 1, got 85"),
+        ("conversation: {auto_save_history: 'false'}",
+         "conversation.auto_save_history must be true or false, got 'false'"),
+        ("agent: {max_iterations: 0}",
+         "agent.max_iterations must be a whole number of at least 1, got 0"),
+        ("agent: {default_agent: 5}", "agent.default_agent must be a name, got 5"),
+        ("agent: {default_agent: task_excutor}", "agent.default_agent must be one of task_executor,"),
+        ("agents: {task_executor: {enable_planning: 'no'}}",
+         "agents.task_executor.enable_planning must be true or false, got 'no'"),
+        # Not the agent the CLI starts with: reported on switching to it
+        ("agents: {framework_teacher: {max_iterations: lots}}",
+         "agents.framework_teacher.max_iterations must be a whole number of at least 1, got 'lots'"),
+        ("agents: {framework_teacher: {model: gpt4}}",
+         "agents.framework_teacher.model 'gpt4' is not a supported model"),
+        ("cli: {theme: 5}", "cli.theme must be a name, got 5"),
+        ("cli: {show_token_usage: 'false'}", "cli.show_token_usage must be true or false, got 'false'"),
+        ("models: {general: 4}", "models.general must be a name, got 4"),
+        ("tools: {enabled: [CodeWhisper: true]}", "tools.enabled must be a list of tool names"),
+        ("agents: [task_executor]", "agents must contain 'name: value' settings"),
+        ("just some text", "the file must contain 'name: value' settings"),
+    ])
+    def test_unusable_values_are_reported_by_name(self, tmp_path, text, message):
+        with pytest.raises(ValueError) as error:
+            start_and_use_every_setting(settings_from_yaml(tmp_path, text))
+        assert "config.yaml: " + message in str(error.value)
+
+        # Valid values, whole numbers for ratios included, still load
+        good = settings_from_yaml(
+            tmp_path, "conversation: {summarize_threshold: 1, max_tokens_default: 8000}"
+        ).get_conversation_config()
+        assert (good["summarize_threshold"], good["max_tokens_default"]) == (1, 8000)
+
+    @pytest.mark.parametrize("path, value", [
+        *[(path, {"nested": 1}) for path in SHIPPED_SETTINGS],
+        *[(path, "false") for path in QUOTED_BOOLEANS],
+    ], ids=lambda x: ".".join(x) if isinstance(x, tuple) else str(x))
+    def test_every_shipped_setting_rejects_a_wrong_type(self, tmp_path, path, value):
+        """A setting added to config.yaml without a check fails here."""
+        with pytest.raises(ValueError, match=re.escape(f"config.yaml: {'.'.join(path)} must be")):
+            start_and_use_every_setting(settings_from_yaml(tmp_path, yaml_with(path, value)))
+
+    def test_reply_with_code_is_shown_when_the_theme_is_empty(self, tmp_path, monkeypatch):
+        cli = ChatCLI(settings=settings_from_yaml(tmp_path, "cli:\n  theme:\n"))
+        cli.console = Console(file=io.StringIO(), width=100)
+        monkeypatch.setattr(cli.agent_manager, "dispatch", lambda text: "```python\nanswer = 42\n```")
+        typed = iter(["show me", "/exit"])
+        monkeypatch.setattr("ChatSystem.interface.cli.Prompt.ask", lambda *a, **k: next(typed))
+
+        cli.run()
+
+        shown = cli.console.file.getvalue()
+        assert "answer = 42" in shown
+        assert "Error" not in shown

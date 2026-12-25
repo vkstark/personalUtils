@@ -154,6 +154,76 @@ class Settings(BaseSettings):
 
         return self._yaml_cache
 
+    def _yaml_section(self, *path: str) -> Dict[str, Any]:
+        """
+        Returns a (nested) section of the YAML config, e.g. ("agents", "task_executor").
+
+        A missing section, or one whose entries are all commented out (null in
+        YAML), is empty.
+
+        Raises:
+            ValueError: If something other than a mapping is found on the way.
+        """
+        section: Any = self.load_yaml_config()
+        for depth in range(len(path) + 1):
+            if section is None:
+                return {}
+            if not isinstance(section, dict):
+                name = ".".join(path[:depth]) or "the file"
+                raise ValueError(
+                    f"{self.config_yaml_path}: {name} must contain 'name: value' settings, "
+                    f"got {section!r}"
+                )
+            if depth < len(path):
+                section = section.get(path[depth])
+        return section
+
+    def _yaml_value(
+        self,
+        section: Dict[str, Any],
+        name: str,
+        default: Any,
+        minimum: float = 0,
+        maximum: Optional[float] = None,
+    ) -> Any:
+        """
+        Reads one setting, checked against the type of its default.
+
+        Args:
+            section (Dict[str, Any]): The section holding the setting.
+            name (str): The setting's dotted name; the last part is its key.
+            default (Any): A bool, int, float or string, used if the setting is
+                absent, null or blank.
+            minimum (float, optional): The smallest number accepted.
+            maximum (Optional[float], optional): The largest number accepted.
+
+        Raises:
+            ValueError: If the value has the wrong type or is out of range.
+        """
+        value = section.get(name.rpartition(".")[2])
+        if value is None:
+            return default
+        if isinstance(default, bool):
+            valid, expected = isinstance(value, bool), "true or false"
+        elif isinstance(default, str):
+            valid, expected = isinstance(value, str), "a name"
+            if valid and not value.strip():
+                return default
+        else:
+            types = int if isinstance(default, int) else (int, float)
+            valid = (
+                isinstance(value, types) and not isinstance(value, bool)
+                and value >= minimum and (maximum is None or value <= maximum)
+            )
+            expected = "a whole number" if isinstance(default, int) else "a number"
+            expected += (
+                f" of at least {minimum}" if maximum is None
+                else f" between {minimum} and {maximum}"
+            )
+        if not valid:
+            raise ValueError(f"{self.config_yaml_path}: {name} must be {expected}, got {value!r}")
+        return value
+
     def get_model_for_task(self, task_type: str = "general") -> str:
         """
         Retrieves the optimal model name for a given task type from the YAML config.
@@ -168,11 +238,9 @@ class Settings(BaseSettings):
         Returns:
             str: The recommended model name for the task.
         """
-        yaml_config = self.load_yaml_config()
-        models = yaml_config.get("models", {})
-
         # Map task type to model
-        return models.get(task_type, self.model_name)
+        models = self._yaml_section("models")
+        return self._yaml_value(models, f"models.{task_type}", self.model_name)
 
     def get_enabled_tools(self) -> List[str]:
         """
@@ -187,13 +255,12 @@ class Settings(BaseSettings):
             List[str]: A list of names of the enabled tools.
 
         Raises:
-            ValueError: If `tools.enabled` is not a list.
+            ValueError: If `tools.enabled` is not a list of names.
         """
         if not self.enable_tools:
             return []
 
-        yaml_config = self.load_yaml_config()
-        tools_config = yaml_config.get("tools") or {}
+        tools_config = self._yaml_section("tools")
         if "enabled" not in tools_config:
             from ..tools.tool_adapter import ToolAdapter
             return list(ToolAdapter.TOOL_DEFINITIONS)
@@ -202,12 +269,14 @@ class Settings(BaseSettings):
         enabled = tools_config["enabled"]
         if enabled is None:
             return []
-        if not isinstance(enabled, list):
+        if not isinstance(enabled, list) or not all(
+            isinstance(name, str) or name is None for name in enabled
+        ):
             raise ValueError(
                 f"{self.config_yaml_path}: tools.enabled must be a list of tool names, "
                 f"got {enabled!r}"
             )
-        return enabled
+        return [name for name in enabled if name is not None]
 
     def get_agent_config(self) -> Dict[str, Any]:
         """
@@ -220,13 +289,14 @@ class Settings(BaseSettings):
         Returns:
             Dict[str, Any]: A dictionary containing the agent configuration.
         """
-        yaml_config = self.load_yaml_config()
-        agent_config = yaml_config.get("agent", {})
+        agent = self._yaml_section("agent")
 
         return {
-            "max_iterations": agent_config.get("max_iterations", self.max_agent_iterations),
-            "enable_planning": agent_config.get("enable_planning", self.enable_planning),
-            "default_agent": agent_config.get("default_agent", "task_executor"),
+            "max_iterations": self._yaml_value(
+                agent, "agent.max_iterations", self.max_agent_iterations, minimum=1),
+            "enable_planning": self._yaml_value(
+                agent, "agent.enable_planning", self.enable_planning),
+            "default_agent": self._yaml_value(agent, "agent.default_agent", "task_executor"),
         }
 
     def get_agent_config_for(self, agent_name: str) -> Dict[str, Any]:
@@ -242,16 +312,18 @@ class Settings(BaseSettings):
             meaning "let the agent pick its own task tier / default model").
         """
         base = self.get_agent_config()
-        agent = self.load_yaml_config().get("agents", {}).get(agent_name, {})
-        model = agent.get("model")
+        agent = self._yaml_section("agents", agent_name)
+        model = self._yaml_value(agent, f"agents.{agent_name}.model", "") or None
         if model is not None and model not in VALID_MODELS:
             raise ValueError(
-                f"agents.{agent_name}.model '{model}' is not a supported model: "
+                f"{self.config_yaml_path}: agents.{agent_name}.model '{model}' is not a supported model: "
                 f"{', '.join(VALID_MODELS)}"
             )
         return {
-            "max_iterations": agent.get("max_iterations", base["max_iterations"]),
-            "enable_planning": agent.get("enable_planning", base["enable_planning"]),
+            "max_iterations": self._yaml_value(
+                agent, f"agents.{agent_name}.max_iterations", base["max_iterations"], minimum=1),
+            "enable_planning": self._yaml_value(
+                agent, f"agents.{agent_name}.enable_planning", base["enable_planning"]),
             "model": model,
         }
 
@@ -262,13 +334,17 @@ class Settings(BaseSettings):
         Returns:
             Dict[str, Any]: Conversation persistence and summarization settings.
         """
-        conv = self.load_yaml_config().get("conversation", {})
+        conv = self._yaml_section("conversation")
+
+        def value(key: str, default: Any, **limits: float) -> Any:
+            return self._yaml_value(conv, f"conversation.{key}", default, **limits)
+
         return {
-            "auto_save_history": conv.get("auto_save_history", True),
-            "auto_summarize_enabled": conv.get("auto_summarize_enabled", True),
-            "summarize_threshold": conv.get("summarize_threshold", 0.85),
-            "summarize_target_ratio": conv.get("summarize_target_ratio", 0.6),
-            "max_tokens_default": conv.get("max_tokens_default", 128000),
+            "auto_save_history": value("auto_save_history", True),
+            "auto_summarize_enabled": value("auto_summarize_enabled", True),
+            "summarize_threshold": value("summarize_threshold", 0.85, maximum=1),
+            "summarize_target_ratio": value("summarize_target_ratio", 0.6, maximum=1),
+            "max_tokens_default": value("max_tokens_default", 128000, minimum=1),
         }
 
     def get_cli_config(self) -> Dict[str, Any]:
@@ -278,12 +354,12 @@ class Settings(BaseSettings):
         Returns:
             Dict[str, Any]: CLI presentation settings.
         """
-        cli = self.load_yaml_config().get("cli", {})
+        cli = self._yaml_section("cli")
         return {
-            "theme": cli.get("theme", "monokai"),
-            "show_timestamps": cli.get("show_timestamps", True),
-            "show_token_usage": cli.get("show_token_usage", True),
-            "auto_save_history": cli.get("auto_save_history", True),
+            "theme": self._yaml_value(cli, "cli.theme", "monokai"),
+            "show_timestamps": self._yaml_value(cli, "cli.show_timestamps", True),
+            "show_token_usage": self._yaml_value(cli, "cli.show_token_usage", True),
+            "auto_save_history": self._yaml_value(cli, "cli.auto_save_history", True),
         }
 
 
