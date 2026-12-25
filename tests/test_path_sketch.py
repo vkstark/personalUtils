@@ -60,3 +60,34 @@ class TestSymlinks:
 
         # y itself, and y reached through x/to_y
         assert out.count('deep.txt') == 2
+
+
+class TestPattern:
+    @pytest.fixture
+    def project(self, tmp_path):
+        for name in ('setup.py', 'notes.log', 'src/pkg/mod.py', 'src/pkg/data.pyc', 'docs/a.md'):
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('x')
+        return tmp_path
+
+    @staticmethod
+    def _names(result):
+        """Entry names, without the header, the drawing and the totals"""
+        assert result.returncode == 0, result.stderr
+        return [line.split()[-1] for line in result.stdout.split('\n\n')[0].splitlines()[1:]]
+
+    def test_matches_are_found_in_subdirectories(self, project):
+        result = _run(project, '-P', r'\.py$')
+        assert self._names(result) == ['src', 'pkg', 'mod.py', 'setup.py']
+        assert '2 directories, 2 files' in result.stdout
+
+    def test_documented_glob_patterns(self, project):
+        assert self._names(_run(project, '-P', '*.py')) == ['src', 'pkg', 'mod.py', 'setup.py']
+        assert self._names(_run(project, '--ignore', '*.py', '--ignore', 'docs')) == [
+            'src', 'pkg', 'data.pyc', 'notes.log']
+
+    def test_invalid_pattern_is_named_in_the_error(self, project):
+        result = _run(project, '-P', '(')
+        assert result.returncode == 1
+        assert "Error: Invalid pattern '('" in result.stderr

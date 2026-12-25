@@ -9,6 +9,7 @@ License: MIT
 import os
 import sys
 import argparse
+import fnmatch
 import stat
 import time
 from pathlib import Path
@@ -77,6 +78,7 @@ class FileInfo:
             except OSError:
                 self.link_target = '?'
         self.is_hidden = self.name.startswith('.')
+        self.children: List['FileInfo'] = []
         
         try:
             self.stat = path.stat()
@@ -88,6 +90,18 @@ class FileInfo:
             self.size = 0
             self.modified = 0
             self.permissions = '?????????'
+
+def compile_name_pattern(pattern: str) -> 're.Pattern[str]':
+    """Compile a name filter: a regex, or a shell glob such as "*.py"
+    
+    A regex cannot start with '*' or '?', so those are read as globs.
+    """
+    if pattern[:1] in ('*', '?'):
+        return re.compile(r'\A' + fnmatch.translate(pattern))
+    try:
+        return re.compile(pattern)
+    except re.error as e:
+        raise ValueError(f"Invalid pattern '{pattern}': {e}") from e
 
 class DirectoryTree:
     """Enhanced directory tree generator"""
@@ -111,8 +125,8 @@ class DirectoryTree:
         self.show_permissions = show_permissions
         self.show_modified = show_modified
         self.max_depth = max_depth
-        self.pattern = re.compile(pattern) if pattern else None
-        self.ignore_patterns = [re.compile(p) for p in (ignore_patterns or [])]
+        self.pattern = compile_name_pattern(pattern) if pattern else None
+        self.ignore_patterns = [compile_name_pattern(p) for p in (ignore_patterns or [])]
         self.colors = colors and self._supports_color()
         self.sort_by = sort_by
         self.reverse_sort = reverse_sort
@@ -184,8 +198,8 @@ class DirectoryTree:
         if file_info.is_hidden and not self.show_hidden:
             return False
             
-        # Check pattern matching
-        if self.pattern and not self.pattern.search(file_info.name):
+        # Check pattern matching (directories are filtered by their contents)
+        if self.pattern and not file_info.is_dir and not self.pattern.search(file_info.name):
             return False
             
         # Check ignore patterns
@@ -257,7 +271,7 @@ class DirectoryTree:
         output_lines.append(header)
         
         # Generate tree
-        self._generate_tree_recursive(start_path, "", output_lines, 0)
+        self._generate_tree_recursive(self._collect(start_path, 0), "", output_lines)
         
         # Add statistics
         output_lines.append("")
@@ -303,14 +317,28 @@ class DirectoryTree:
         except (OSError, RuntimeError):
             return False
     
-    def _generate_tree_recursive(self, path: Path, prefix: str, 
-                                output_lines: List[str], depth: int):
-        """Recursively generate tree structure"""
+    def _collect(self, path: Path, depth: int) -> List[FileInfo]:
+        """Read the entries of a directory and, recursively, their children
+        
+        With a pattern, a directory is kept if something in it matches, or
+        its own name does.
+        """
         if self.max_depth is not None and depth >= self.max_depth:
-            return
+            return []
         
-        entries = self._get_entries(path)
-        
+        entries = []
+        for file_info in self._get_entries(path):
+            if file_info.is_dir and self._should_descend(file_info):
+                file_info.children = self._collect(file_info.path, depth + 1)
+            if (self.pattern and file_info.is_dir and not file_info.children
+                    and not self.pattern.search(file_info.name)):
+                continue
+            entries.append(file_info)
+        return entries
+    
+    def _generate_tree_recursive(self, entries: List[FileInfo], prefix: str, 
+                                output_lines: List[str]):
+        """Recursively generate tree structure"""
         for idx, file_info in enumerate(entries):
             is_last = (idx == len(entries) - 1)
             
@@ -342,11 +370,11 @@ class DirectoryTree:
                 self.stats['hidden_files'] += 1
             
             # Recurse into directories
-            if file_info.is_dir and self._should_descend(file_info):
+            if file_info.children:
                 extension = self.style['space'] if is_last else self.style['pipe']
-                self._generate_tree_recursive(file_info.path, 
+                self._generate_tree_recursive(file_info.children, 
                                             prefix + extension, 
-                                            output_lines, depth + 1)
+                                            output_lines)
 
 def create_gitignore_patterns() -> List[str]:
     """Create common ignore patterns similar to .gitignore"""
@@ -399,10 +427,11 @@ Examples:
     # Filtering options
     parser.add_argument('-L', '--max-depth', type=int, metavar='N',
                        help='Maximum depth to traverse')
-    parser.add_argument('-P', '--pattern', metavar='REGEX',
-                       help='Only show files matching pattern (regex)')
+    parser.add_argument('-P', '--pattern', metavar='PATTERN',
+                       help='Only show files matching pattern (regex, or a glob like "*.py"), '
+                            'at any depth')
     parser.add_argument('-I', '--ignore', action='append', metavar='PATTERN',
-                       help='Ignore files matching pattern (can be used multiple times)')
+                       help='Ignore names matching pattern (regex or glob, can be used multiple times)')
     parser.add_argument('--gitignore', action='store_true',
                        help='Use common .gitignore patterns')
     
@@ -476,7 +505,7 @@ Examples:
         if args.output:
             print(f"Tree saved to: {args.output}")
     
-    except (FileNotFoundError, NotADirectoryError, PermissionError) as e:
+    except (FileNotFoundError, NotADirectoryError, PermissionError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
