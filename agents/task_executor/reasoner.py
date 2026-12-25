@@ -102,6 +102,12 @@ class Reasoner:
             if self.reasoning_chain[-1].tool_outputs is None:
                 self.reasoning_chain[-1].tool_outputs = {}
 
+            # A tool can run several times in one step; keep every output.
+            base_name, count = tool_name, 1
+            while tool_name in self.reasoning_chain[-1].tool_outputs:
+                count += 1
+                tool_name = f"{base_name} ({count})"
+
             # If output is a ToolExecutionResult, extract relevant data
             if hasattr(output, 'model_dump'):
                 self.reasoning_chain[-1].tool_outputs[tool_name] = output.model_dump()

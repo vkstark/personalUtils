@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.prompt import Prompt, Confirm
@@ -308,7 +309,7 @@ Type your message or try these commands:
 
                 if trace and "🧠 Reasoning Trace" in trace:
                     panel = Panel(
-                        trace,
+                        escape(trace),
                         title="🧠 Reasoning Trace",
                         border_style="magenta",
                         expand=False
@@ -318,7 +319,7 @@ Type your message or try these commands:
                     self.console.print("[yellow]No reasoning trace available. Execute a task first.[/yellow]")
 
             except Exception as e:
-                self.console.print(f"[red]Error retrieving reasoning trace:[/red] {e}")
+                self.console.print(f"[red]Error retrieving reasoning trace:[/red] {escape(str(e))}")
         else:
             self.console.print("[yellow]Current agent does not support reasoning traces.[/yellow]")
 
