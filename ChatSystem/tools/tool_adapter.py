@@ -189,7 +189,7 @@ class ToolAdapter:
 
         "EnvManager": {
             "name": "manage_env_files",
-            "description": "Read .env configuration files. Only the read-only 'parse' action runs here (values are redacted); write/switch actions require interactive confirmation and return instructions to run the tool manually instead.",
+            "description": "Read .env configuration files. 'parse' lists the variables of one file with values redacted; 'compare' reports which variable names are missing or have different values between two files, without showing the values. 'validate' and 'set' do not run here and return instructions for the user instead.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -205,7 +205,7 @@ class ToolAdapter:
                     },
                     "compare_with": {
                         "type": "string",
-                        "description": "Path to second .env file for comparison"
+                        "description": "Path to second .env file (required for compare)"
                     }
                 },
                 "required": ["action"],

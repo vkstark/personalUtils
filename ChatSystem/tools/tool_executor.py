@@ -29,7 +29,7 @@ _MAX_OUTPUT_CHARS = 512 * 1024
 _SENSITIVE_ENV_FRAGMENTS = ("API_KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD")
 
 # Secret files no tool should surface to the model. manage_env_files is the one
-# exception: it reads .env deliberately and redacts values with --hide-values.
+# exception, for .env files only: it reads them deliberately and hides the values.
 # Names are compared case-insensitively: SERVER.PEM holds the same key as server.pem.
 _SECRET_FILE_NAMES = {
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk",
@@ -67,11 +67,17 @@ def _is_blocked_ip(ip_str: str) -> bool:
     )
 
 
+def _is_env_file(resolved: Path) -> bool:
+    """True if the path names a file of environment variables (.env, .env.local, prod.env)."""
+    name = resolved.name.lower()
+    return name == ".envrc" or name.endswith(".env") or name.startswith((".env.", ".env-", ".env_"))
+
+
 def _is_secret_file(resolved: Path) -> bool:
     """True if the path names a credentials/secrets file (.env, keys, etc.)."""
-    name = resolved.name.lower()
-    if name == ".env" or name.startswith((".env.", ".env-", ".env_")):
+    if _is_env_file(resolved):
         return True
+    name = resolved.name.lower()
     if name in _SECRET_FILE_NAMES:
         return True
     return name.endswith(_SECRET_FILE_SUFFIXES)
@@ -279,6 +285,7 @@ class ToolExecutor:
         ("manage_code_snippets", "add"): ("title", "language", "code"),
         ("manage_code_snippets", "show"): ("id",),
         ("manage_code_snippets", "delete"): ("id",),
+        ("manage_env_files", "compare"): ("compare_with",),
     }
 
     def _normalize_arguments(self, function_name: str, arguments: Any) -> Dict[str, Any]:
@@ -383,14 +390,15 @@ class ToolExecutor:
                 err = self._check_path(value)
                 if err:
                     return err
-                # Don't let generic tools exfiltrate secret files. manage_env_files
-                # is exempt: it reads .env on purpose and redacts values.
-                if function_name != "manage_env_files":
-                    try:
-                        resolved = self._resolve_path(value)
-                    except (OSError, ValueError):
-                        resolved = None
-                    if resolved is not None and _is_secret_file(resolved):
+                # Don't let tools exfiltrate secret files. manage_env_files may read
+                # .env files (it hides values), but not keys: it would take a line
+                # of base64 ending in "=" for a variable name and print it.
+                try:
+                    resolved = self._resolve_path(value)
+                except (OSError, ValueError):
+                    resolved = None
+                if resolved is not None and _is_secret_file(resolved):
+                    if function_name != "manage_env_files" or not _is_env_file(resolved):
                         return f"Refusing to expose secret file '{value}' via {function_name}"
         for key, value in args.items():
             # These lists become argparse nargs='+' values, where an item such as
@@ -681,8 +689,16 @@ class ToolExecutor:
                 # subcommand; `list` prints the parsed variables. `--hide-values`
                 # keeps secret values out of the output (and conversation history).
                 cmd.extend(["--no-color", "list", args.get("file_path", ".env"), "--hide-values"])
+            elif action == "compare":
+                # Read-only, and prints variable names without their values
+                cmd.extend(["--no-color", "compare", args.get("file_path", ".env"), args["compare_with"]])
             else:
-                message = f"EnvManager action '{action}' - execute manually"
+                file_path = args.get("file_path", ".env")
+                message = f"EnvManager action '{action}' - execute manually: "
+                if action == "validate":
+                    message += self._manual_command(function_name, ["validate", str(self._resolve_path(file_path))])
+                else:  # the CLI has no "set" command
+                    message += f"edit {file_path} in a text editor"
                 return ToolExecutionResult(
                     status=ToolStatus.MANUAL_REQUIRED,
                     tool_name=function_name,
@@ -832,9 +848,9 @@ class ToolExecutor:
                 error_type = "SubprocessError"
 
             # Determine if tool has side effects.
-            # Note: bulk_rename_files and non-parse manage_env_files actions return
+            # Note: bulk_rename_files and validate/set manage_env_files actions return
             # MANUAL_REQUIRED earlier and never reach this subprocess path; the only
-            # reachable EnvManager action here ("parse"/list) is read-only.
+            # reachable EnvManager actions here (parse and compare) are read-only.
             has_side_effects = function_name in [
                 "manage_code_snippets",  # add operations (delete returns MANUAL_REQUIRED earlier)
                 "convert_data_format",  # writes output file
