@@ -13,7 +13,7 @@ import argparse
 import re
 import shutil
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple, Union
 
 # Color codes for terminal output
 class Colors:
@@ -194,8 +194,9 @@ class EnvManager:
         }
 
     def validate(self, filepath: str, required: Optional[List[str]] = None,
-                 patterns: Optional[Dict[str, str]] = None) -> Tuple[bool, List[str]]:
-        """Validate .env file"""
+                 patterns: Optional[Dict[str, Union[str, List[str]]]] = None
+                 ) -> Tuple[bool, List[str]]:
+        """Validate .env file; patterns maps a variable to one regex or a list of them"""
         errors = []
         variables = self.parse_env_file(filepath)
 
@@ -209,10 +210,11 @@ class EnvManager:
 
         # Validate patterns
         if patterns:
-            for var, pattern in patterns.items():
+            for var, regexes in patterns.items():
                 if var in variables:
-                    if not re.match(pattern, variables[var]):
-                        errors.append(f"Invalid format for {var}: does not match pattern {pattern}")
+                    for pattern in [regexes] if isinstance(regexes, str) else regexes:
+                        if not re.match(pattern, variables[var]):
+                            errors.append(f"Invalid format for {var}: does not match pattern {pattern}")
 
         return len(errors) == 0, errors
 
@@ -366,8 +368,10 @@ Examples:
     # Validate command
     validate_parser = subparsers.add_parser('validate', help='Validate .env file')
     validate_parser.add_argument('file', help='.env file to validate')
-    validate_parser.add_argument('--required', nargs='+', help='Required variables')
-    validate_parser.add_argument('--pattern', nargs='+', help='Validation patterns (VAR:REGEX)')
+    validate_parser.add_argument('--required', nargs='+', action='extend',
+                                 help='Required variables')
+    validate_parser.add_argument('--pattern', nargs='+', action='extend',
+                                 help='Validation patterns (VAR:REGEX)')
 
     # Template command
     template_parser = subparsers.add_parser('template', help='Create template from .env file')
@@ -442,12 +446,17 @@ Examples:
                 print(f"  {len(result['same_values'])} variables")
 
         elif args.command == 'validate':
-            patterns = {}
+            patterns = {}  # variable -> all regexes given for it
             if args.pattern:
                 for p in args.pattern:
-                    if ':' in p:
-                        var, regex = p.split(':', 1)
-                        patterns[var] = regex
+                    var, sep, regex = p.partition(':')
+                    if not sep or not re.fullmatch(r'[A-Z_][A-Z0-9_]*', var, re.IGNORECASE):
+                        raise ValueError(f"Invalid --pattern '{p}': expected VAR:REGEX")
+                    try:
+                        re.compile(regex)
+                    except re.error as e:
+                        raise ValueError(f"Invalid regex for {var}: {e}")
+                    patterns.setdefault(var, []).append(regex)
 
             valid, errors = manager.validate(args.file, args.required, patterns)
 

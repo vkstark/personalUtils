@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tools.EnvManager.env_manager import EnvManager
 
 SCRIPT = Path(__file__).parent.parent / "tools" / "EnvManager" / "env_manager.py"
@@ -108,3 +110,42 @@ F="inner "quotes" kept"
         EnvManager(colors=False).write_env_file(str(temp_dir / "out"), values)
 
         assert parse(temp_dir / "out") == values
+
+
+class TestValidateChecksEverything:
+    @pytest.fixture(autouse=True)
+    def env(self, temp_dir):
+        (temp_dir / ".env").write_text("PORT=abc\nNAME=x\n")
+
+    def test_repeated_pattern_flags(self, temp_dir):
+        result = run(temp_dir, "validate", ".env",
+                     "--pattern", "PORT:^[0-9]+$", "--pattern", "NAME:x")
+
+        assert result.returncode == 1
+        assert "Invalid format for PORT" in result.stdout
+
+    @pytest.mark.parametrize("flags", [
+        ["--pattern", "PORT:^[0-9]+$", "--pattern", "PORT:^.{1,5}$"],
+        ["--pattern", "PORT:^.{1,5}$", "--pattern", "PORT:^[0-9]+$"],
+        ["--pattern", "PORT:^[0-9]+$", "NAME:x", "PORT:^.{1,5}$"],
+    ])
+    def test_several_patterns_for_one_variable(self, temp_dir, flags):
+        result = run(temp_dir, "validate", ".env", *flags)
+
+        assert result.returncode == 1
+        assert "PORT: does not match pattern ^[0-9]+$" in result.stdout
+        assert "^.{1,5}$" not in result.stdout  # PORT=abc does satisfy this one
+
+    def test_repeated_required_flags(self, temp_dir):
+        result = run(temp_dir, "validate", ".env",
+                     "--required", "MISSING", "--required", "NAME")
+
+        assert result.returncode == 1
+        assert "Missing required variable: MISSING" in result.stdout
+
+    @pytest.mark.parametrize("pattern", ["PORT=^[0-9]+$", ":^x", "PORT :^x", "ABSENT:["])
+    def test_malformed_pattern_is_an_error(self, temp_dir, pattern):
+        result = run(temp_dir, "validate", ".env", "--pattern", pattern)
+
+        assert result.returncode == 1
+        assert "Invalid" in result.stderr
