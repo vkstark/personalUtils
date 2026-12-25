@@ -28,6 +28,10 @@ class ChatEngine:
     # Prefixes cover GA + dated variants (o1, o1-mini, o3, o3-mini, o4-mini, ...).
     REASONING_MODELS = ("o1", "o3", "o4", "gpt-5")
 
+    # The o-series rejects `parallel_tool_calls` outright (400 "Unsupported
+    # parameter"), whatever its value. gpt-5 accepts it.
+    NO_PARALLEL_TOOL_CALLS_PARAM = ("o1", "o3", "o4")
+
     """
     The main engine for handling chat interactions with OpenAI's GPT models.
 
@@ -236,6 +240,39 @@ class ChatEngine:
         # Compress context if it has grown past the configured threshold
         self.conversation.maybe_auto_summarize()
 
+    def _build_params(self, model: str, max_tokens: int, temperature: float) -> Dict[str, Any]:
+        """
+        Builds the chat-completion request for the current conversation.
+
+        Args:
+            model (str): The model to use.
+            max_tokens (int): The maximum tokens for the response.
+            temperature (float): The sampling temperature.
+
+        Returns:
+            Dict[str, Any]: Keyword arguments for `chat.completions.create`.
+        """
+        params: Dict[str, Any] = {
+            "model": model,
+            "messages": self.conversation.get_messages(),
+        }
+
+        # Reasoning models don't support temperature, and use
+        # max_completion_tokens instead of max_tokens
+        if model.startswith(self.REASONING_MODELS):
+            params["max_completion_tokens"] = max_tokens
+        else:
+            params["temperature"] = temperature
+            params["max_tokens"] = max_tokens
+
+        # Add tools if available and enabled
+        if self.tools and self.settings.enable_tools:
+            params["tools"] = self.tools
+            if not model.startswith(self.NO_PARALLEL_TOOL_CALLS_PARAM):
+                params["parallel_tool_calls"] = self.settings.parallel_tool_calls
+
+        return params
+
     def _chat_completion(
         self, model: str, max_tokens: int, temperature: float
     ) -> tuple[str, bool]:
@@ -255,31 +292,7 @@ class ChatEngine:
             boolean indicating whether tool calls were handled.
         """
 
-        messages = self.conversation.get_messages()
-
-        # Reasoning models have different parameter requirements
-        is_reasoning_model = model.startswith(self.REASONING_MODELS)
-
-        # Prepare API call parameters
-        params: Dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-        }
-
-        # Reasoning models don't support temperature parameter
-        if not is_reasoning_model:
-            params["temperature"] = temperature
-
-        # Reasoning models use max_completion_tokens instead of max_tokens
-        if is_reasoning_model:
-            params["max_completion_tokens"] = max_tokens
-        else:
-            params["max_tokens"] = max_tokens
-
-        # Add tools if available and enabled
-        if self.tools and self.settings.enable_tools:
-            params["tools"] = self.tools
-            params["parallel_tool_calls"] = self.settings.parallel_tool_calls
+        params = self._build_params(model, max_tokens, temperature)
 
         # Make API call
         self.stats["total_requests"] += 1
@@ -335,32 +348,8 @@ class ChatEngine:
             of a tool response.
         """
 
-        messages = self.conversation.get_messages()
-
-        # Reasoning models have different parameter requirements
-        is_reasoning_model = model.startswith(self.REASONING_MODELS)
-
-        # Prepare API call parameters
-        params: Dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "stream": True,
-        }
-
-        # Reasoning models don't support temperature parameter
-        if not is_reasoning_model:
-            params["temperature"] = temperature
-
-        # Reasoning models use max_completion_tokens instead of max_tokens
-        if is_reasoning_model:
-            params["max_completion_tokens"] = max_tokens
-        else:
-            params["max_tokens"] = max_tokens
-
-        # Add tools if available and enabled
-        if self.tools and self.settings.enable_tools:
-            params["tools"] = self.tools
-            params["parallel_tool_calls"] = self.settings.parallel_tool_calls
+        params = self._build_params(model, max_tokens, temperature)
+        params["stream"] = True
 
         # Make API call
         self.stats["total_requests"] += 1
@@ -574,33 +563,10 @@ class ChatEngine:
                     for tool_call in tool_calls:
                         tool_results.append(self._execute_single_tool_call(tool_call))
 
-            messages = self.conversation.get_messages()
-
-            # Reasoning models have different parameter requirements
-            is_reasoning_model = model.startswith(self.REASONING_MODELS)
-
-            # Prepare params for tool call response
-            tool_params: Dict[str, Any] = {
-                "model": model,
-                "messages": messages,
-            }
-
-            # Reasoning models don't support temperature parameter
-            if not is_reasoning_model:
-                tool_params["temperature"] = temperature
-
-            # Reasoning models use max_completion_tokens instead of max_tokens
-            if is_reasoning_model:
-                tool_params["max_completion_tokens"] = max_tokens
-            else:
-                tool_params["max_tokens"] = max_tokens
-
             # Offer the tools again so the model can chain a dependent second
             # round. Runaway loops are bounded by tool_call_depth vs
             # max_tool_call_depth, enforced at the top of this method on re-entry.
-            if self.tools and self.settings.enable_tools:
-                tool_params["tools"] = self.tools
-                tool_params["parallel_tool_calls"] = self.settings.parallel_tool_calls
+            tool_params = self._build_params(model, max_tokens, temperature)
 
             response: ChatCompletion = self.client.chat.completions.create(**tool_params)
 
