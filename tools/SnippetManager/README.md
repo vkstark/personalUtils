@@ -345,6 +345,10 @@ Snippets are stored in JSON format (`~/.snippets.json`):
 ]
 ```
 
+If the file can't be read in full (invalid JSON, an incomplete entry, a repeated ID), every
+command stops with exit code 1, names the problem and leaves the file unchanged, so you can
+repair it by hand.
+
 ## Tips
 
 1. **Use descriptive titles** - Makes searching easier
