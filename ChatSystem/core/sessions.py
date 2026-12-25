@@ -17,7 +17,7 @@ SESSIONS_DIR = Path.home() / ".chatsystem_sessions"
 
 DEFAULT_SESSION = "default"
 
-_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
 
 
 def validate_name(name: str) -> None:
@@ -44,10 +44,18 @@ def unused_session_path(base: str) -> Path:
 
 
 def list_sessions() -> List[str]:
-    """Return sorted session names; empty if the sessions directory is missing."""
+    """
+    Return sorted session names; empty if the sessions directory is missing.
+
+    Files whose stem is not a valid session name (e.g. "work (copy).json") are
+    skipped: no other session function would accept them.
+    """
     if not SESSIONS_DIR.is_dir():
         return []
-    return sorted(p.stem for p in SESSIONS_DIR.glob("*.json") if p.is_file())
+    return sorted(
+        p.stem for p in SESSIONS_DIR.glob("*.json")
+        if _NAME_RE.match(p.stem) and p.stem != DEFAULT_SESSION and p.is_file()
+    )
 
 
 def delete_session(name: str) -> None:

@@ -574,5 +574,26 @@ class TestRollingSummary:
         assert summary.startswith("OPENING.") and summary.endswith(self.ENDING)
 
 
+class TestSessionList:
+    def test_stray_file_does_not_break_the_session_command(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(ce, "OpenAI", MagicMock())
+        monkeypatch.setattr(sessions, "SESSIONS_DIR", tmp_path / "sessions")
+        ce.ChatEngine.clear_client_cache()
+        cli = ChatCLI(settings=Settings(
+            openai_api_key="test-key-conv", history_file=str(tmp_path / "default.json")
+        ))
+        cli.handle_session_command("new work")
+        for stem in ("work (copy)", "default"):
+            (tmp_path / "sessions" / f"{stem}.json").write_text("{}")
+        capsys.readouterr()
+
+        cli.handle_session_command("list")
+
+        shown = capsys.readouterr().out
+        assert "work" in shown and "copy" not in shown
+        assert sessions.list_sessions() == ["work"]
+        ce.ChatEngine.clear_client_cache()
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
