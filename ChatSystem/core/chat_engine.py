@@ -14,7 +14,7 @@ from openai.types.chat.chat_completion_message_tool_call import (
 )
 
 from .config import Settings, calculate_cost
-from .conversation import ConversationManager
+from .conversation import ConversationManager, Message
 from .tool_metrics import ToolMetrics
 from ..tools.tool_result import ToolExecutionResult
 
@@ -163,7 +163,7 @@ class ChatEngine:
         """
 
         # Add user message to conversation
-        self.conversation.add_message(role="user", content=message)
+        user_message = self.conversation.add_message(role="user", content=message)
 
         # Use defaults from settings
         model = model or self.settings.model_name
@@ -174,12 +174,35 @@ class ChatEngine:
         # Check if streaming
         if stream:
             # Streaming response - return generator
-            return self._chat_generator(model, max_tokens, temperature)
+            return self._chat_generator(model, max_tokens, temperature, user_message)
         else:
             # Non-streaming response - wrap in single-yield generator for API consistency
-            return self._chat_single_response(model, max_tokens, temperature)
+            return self._chat_single_response(model, max_tokens, temperature, user_message)
 
-    def _chat_single_response(self, model: str, max_tokens: int, temperature: float) -> Iterator[str]:
+    def _settle_failed_turn(self, user_message: Message, partial_reply: str = "") -> None:
+        """
+        Leaves history usable after a turn was cut short by an error or Ctrl-C.
+
+        A user message nothing answered is removed: kept, it would be resent with
+        every later request (an oversized one would then fail all of them) and
+        be duplicated by a retry. If part of the reply was already delivered,
+        that part is recorded instead. Once a tool round has been recorded the
+        user message is no longer last, and history is left alone.
+        """
+        messages = self.conversation.messages
+        if not messages or messages[-1] is not user_message:
+            return
+        if partial_reply:
+            self.conversation.add_message(role="assistant", content=partial_reply)
+            return
+        messages.pop()
+        self.conversation._reset_state()
+        if self.conversation.auto_save:
+            self.conversation._save_history()
+
+    def _chat_single_response(
+        self, model: str, max_tokens: int, temperature: float, user_message: Message
+    ) -> Iterator[str]:
         """
         Handles a non-streaming chat response.
 
@@ -191,11 +214,16 @@ class ChatEngine:
             model (str): The model to use.
             max_tokens (int): The maximum tokens for the response.
             temperature (float): The sampling temperature.
+            user_message (Message): The message that opened this turn.
 
         Yields:
             Iterator[str]: An iterator containing the single, complete response.
         """
-        response, tool_calls_handled = self._chat_completion(model, max_tokens, temperature)
+        try:
+            response, tool_calls_handled = self._chat_completion(model, max_tokens, temperature)
+        except BaseException:
+            self._settle_failed_turn(user_message)
+            raise
 
         # Add assistant response only if tools weren't used
         # Tool handling adds its own messages to the conversation
@@ -207,7 +235,9 @@ class ChatEngine:
 
         yield response
 
-    def _chat_generator(self, model: str, max_tokens: int, temperature: float) -> Iterator[str]:
+    def _chat_generator(
+        self, model: str, max_tokens: int, temperature: float, user_message: Message
+    ) -> Iterator[str]:
         """
         Handles a streaming chat response.
 
@@ -218,6 +248,7 @@ class ChatEngine:
             model (str): The model to use.
             max_tokens (int): The maximum tokens for the response.
             temperature (float): The sampling temperature.
+            user_message (Message): The message that opened this turn.
 
         Yields:
             Iterator[str]: An iterator that yields each chunk of the response.
@@ -225,10 +256,14 @@ class ChatEngine:
         full_response_parts = []
         had_tool_calls = False
 
-        for chunk, is_tool_response in self._chat_stream(model, max_tokens, temperature):
-            full_response_parts.append(chunk)
-            had_tool_calls = is_tool_response
-            yield chunk
+        try:
+            for chunk, is_tool_response in self._chat_stream(model, max_tokens, temperature):
+                full_response_parts.append(chunk)
+                had_tool_calls = is_tool_response
+                yield chunk
+        except BaseException:  # includes Ctrl-C and the caller closing the stream
+            self._settle_failed_turn(user_message, "".join(full_response_parts))
+            raise
 
         # Add assistant response only if tools weren't used
         # Tool handling adds its own messages to the conversation
