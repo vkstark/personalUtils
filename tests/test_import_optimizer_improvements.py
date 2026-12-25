@@ -1,13 +1,17 @@
 """
 Behaviour tests for ImportOptimizer: realistic files that it used to get wrong.
 """
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
+SCRIPT = Path(__file__).parent.parent / 'tools' / 'ImportOptimizer' / 'import_optimizer.py'
+sys.path.insert(0, str(SCRIPT.parent.parent.parent))
 
+from tools.ImportOptimizer import import_optimizer
 from tools.ImportOptimizer.import_optimizer import ImportAnalyzer
 
 
@@ -66,3 +70,128 @@ class TestUsedImportsNotReported:
             'from n import User as User\n'
             'import json  # noqa: E501\n'
         ) == ['json']
+
+
+class TestOrganizeOutput:
+    """`organize` prints a block meant to replace the file's imports"""
+
+    @pytest.fixture
+    def organize(self, tmp_path):
+        def run(source):
+            (tmp_path / 'module.py').write_text(source, encoding='utf-8')
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), '--no-color', 'organize', 'module.py'],
+                cwd=tmp_path, capture_output=True, encoding='utf-8', timeout=60,
+                env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+            assert result.returncode == 0, result.stderr
+            return result.stdout
+        return run
+
+    @staticmethod
+    def _sections(output):
+        """Map section title -> its lines"""
+        sections, current = {}, []
+        for line in output.splitlines():
+            if line.startswith('# '):
+                current = sections.setdefault(line[2:].split(' (')[0], [])
+            elif line:
+                current.append(line)
+        return sections
+
+    def test_aliases_relative_dots_and_merging(self, organize):
+        sections = self._sections(organize(
+            'import numpy as np\nimport numpy as np\n'
+            'from typing import List\nfrom typing import Dict as D\n'
+            'from .utils import helper\nfrom . import sibling\nfrom ..up import thing\n'
+        ))
+        assert sections == {
+            'Standard library': ['from typing import Dict as D, List'],
+            'Third-party': ['import numpy as np'],
+            'Local': ['from . import sibling', 'from ..up import thing',
+                      'from .utils import helper'],
+        }
+
+    def test_imports_that_cannot_move_are_listed_apart(self, organize):
+        output = organize(
+            '"""Doc"""\nimport os\nimport csv\n'
+            'try:\n    import ujson\nexcept ImportError:\n    ujson = None\n'
+            'import sys\n'
+            'def f():\n    import lazy\n'
+        )
+        assert self._sections(output)['Standard library'] == ['import csv', 'import os']
+        assert 'Third-party' not in output
+        assert '#   line 5: import ujson' in output
+        assert '#   line 8: import sys' in output
+        assert '#   line 10: import lazy' in output
+
+    @pytest.mark.parametrize('setup', [
+        'if "lib" not in sys.path:\n    sys.path.insert(0, "lib")',
+        'sys.path.insert(0, "lib")',
+        'sys.path += ["lib"]',
+        'sys.path[:0] = ["lib"]',
+        'added = sys.path.append("lib")',
+        'try:\n    sys.path.append("lib")\nfinally:\n    pass',
+        'def setup():\n    sys.path.append("lib")\nsetup()',
+        'class Setup:\n    sys.path.append("lib")',
+        'assert not sys.path.append("lib")',
+    ])
+    def test_organized_file_still_finds_its_modules(self, organize, tmp_path, setup):
+        """Replace the leading imports with the output and run the result"""
+        (tmp_path / 'lib').mkdir()
+        (tmp_path / 'lib' / 'vendored.py').write_text('X = 1\n')
+        rest = f'{setup}\nimport vendored\nprint(vendored.X)\n'
+        block = organize('import sys\nimport os\n' + rest).replace('Organized Imports:', '')
+
+        (tmp_path / 'organized.py').write_text(block + rest)
+        result = subprocess.run([sys.executable, 'organized.py'], cwd=tmp_path,
+                                capture_output=True, encoding='utf-8', timeout=60)
+
+        assert result.stdout == '1\n', result.stderr
+        assert 'import vendored' in block
+
+    @pytest.mark.parametrize('ordered', [
+        'from json import loads\nfrom ast import literal_eval as loads\n',
+        'from posixpath import *\nfrom ntpath import *\n',
+        'import json as x\nimport ast as x\n',
+    ])
+    def test_imports_whose_order_matters_are_not_sorted(self, organize, ordered):
+        output = organize('import sys\n' + ordered)
+        assert '# Leave in place' in output
+        namespaces = [{}, {}]
+        exec('import sys\n' + ordered, namespaces[0])
+        # The organized block, then the lines it says to leave, in order
+        block = output.replace('Organized Imports:', '')
+        kept = [line.split(': ', 1)[1] for line in block.splitlines()
+                if line.startswith('#   line')]
+        exec(block + '\n'.join(kept), namespaces[1])
+        for name in ('loads', 'join', 'x'):
+            assert namespaces[0].get(name) is namespaces[1].get(name)
+
+    def test_groups(self, organize, tmp_path):
+        (tmp_path / 'pyproject.toml').write_text('')
+        (tmp_path / 'mypackage').mkdir()
+        (tmp_path / 'mypackage' / '__init__.py').write_text('')
+        output = organize(
+            'import requests\nimport asyncio\nfrom mypackage import core\n'
+            'from dataclasses import dataclass\nfrom __future__ import annotations\n'
+        )
+        sections = self._sections(output)
+        assert sections['Standard library'] == [
+            'import asyncio', 'from dataclasses import dataclass']
+        assert sections['Third-party'] == ['import requests']
+        assert sections['Local'] == ['from mypackage import core']
+        # A __future__ import anywhere but first is a SyntaxError
+        compile(output.replace('Organized Imports:', ''), 'organized', 'exec')
+
+    def test_long_import_is_wrapped(self, organize):
+        names = [f'some_long_name_{i}' for i in range(8)]
+        output = organize('from pkg import ' + ', '.join(names) + '\n')
+        assert max(len(line) for line in output.splitlines()) <= 79
+        compile(output.replace('Organized Imports:', ''), 'organized', 'exec')
+
+    def test_stdlib_names_without_interpreter_list(self, monkeypatch):
+        """Python 3.9 has no sys.stdlib_module_names"""
+        monkeypatch.delattr(sys, 'stdlib_module_names', raising=False)
+        names = import_optimizer._stdlib_modules()
+        assert {'sys', 'asyncio', 'dataclasses', 'json'} <= names
+        assert 'pytest' not in names

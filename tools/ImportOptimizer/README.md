@@ -58,6 +58,17 @@ never reported.
 ./import_optimizer.py organize script.py
 ```
 
+The output is a block you can paste over the imports at the top of the file. Imports of the
+same module are merged, duplicates removed, and aliases and relative dots kept. A module
+counts as local if it is imported relatively or found in the file's own project.
+
+Only the unbroken run of imports at the top is organized. Later imports may depend on the
+code before them (`sys.path.insert(...)`, `if TYPE_CHECKING:`, a `try:` block, a function),
+so they are listed separately with their line numbers. The same goes for everything from
+the first `import *`, or the first import that replaces a name imported above it, because
+their order matters. Like other import sorters, it assumes that importing one module isn't
+what makes the next one importable. Comments on import lines are not carried over.
+
 ## Output Examples
 
 ### Unused Imports
@@ -99,8 +110,11 @@ import requests
 from flask import Flask, request
 
 # Local
-from .utils import helper
 from .models import User
+from .utils import helper
+
+# Leave in place (moving these could change what the code does)
+#   line 14: from decimal import Decimal
 ```
 
 ## Tips
