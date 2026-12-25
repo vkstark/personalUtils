@@ -84,6 +84,8 @@ ln -s $(pwd)/todo_extractor.py ~/bin/todoextract
 ./todo_extractor.py . --export-json todos.json --export-md TODO.md
 ```
 
+A report saved inside the project is recognised and skipped by later scans.
+
 ### Display Options
 ```bash
 # Summary only

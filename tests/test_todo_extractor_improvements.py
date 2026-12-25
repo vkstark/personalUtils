@@ -138,3 +138,17 @@ class TestClosedPipe:
         assert process.wait(timeout=30) == 1  # TODOs found
         assert errors == ""
         assert len(json.loads(export.read_text())["todos"]) == 5000
+
+
+class TestReportInsideProject:
+    """Saving the report into the scanned project must not add to the next scan."""
+
+    def test_repeated_markdown_export_is_stable(self, tmp_path):
+        (tmp_path / "a.py").write_text("# TODO: one\n# FIXME: two\n")
+        (tmp_path / "notes.md").write_text("# TODO Report\n\nTODO: written by hand\n")
+
+        for _ in range(3):
+            result = run(tmp_path, "--export-md", tmp_path / "TODO.md")
+            assert "Total Items: 4" in result.stdout, result.stdout
+
+        assert sorted(t.text for t in scan(tmp_path)) == ["Report", "one", "two", "written by hand"]

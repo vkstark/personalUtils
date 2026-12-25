@@ -153,6 +153,9 @@ class TodoExtractor:
         'dist', 'build', '.next', '.nuxt', 'target'
     }
 
+    # Start of an --export-md report, by which later scans recognise and skip it
+    REPORT_HEADER = "# TODO Report\n\nGenerated: "
+
     def __init__(self,
                  tags: Optional[Dict[str, int]] = None,
                  extensions: Optional[List[str]] = None,
@@ -286,6 +289,11 @@ class TodoExtractor:
 
         try:
             with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
+                # Our own report repeats the TODOs of the files it was made from
+                if f.read(len(self.REPORT_HEADER)) == self.REPORT_HEADER:
+                    return []
+                f.seek(0)
+
                 for line_num, line in enumerate(f, 1):
                     if syntax:
                         parts, closer = self._comment_parts(line, syntax, closer)
@@ -491,8 +499,7 @@ class TodoExtractor:
         """Export TODOs to Markdown"""
         output = []
 
-        output.append("# TODO Report")
-        output.append(f"\nGenerated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        output.append(f"{self.REPORT_HEADER}{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         output.append("\n## Summary")
         output.append(f"\n- Files Scanned: {self.stats['files_scanned']}")
         output.append(f"- Total Items: {self.stats['total_todos']}")
