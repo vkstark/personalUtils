@@ -146,3 +146,43 @@ class TestRepositoryConfigCannotRunCommands:
         assert not marker.exists()
         assert result.returncode == 1
         assert "git log failed" in result.stderr
+
+
+class TestAnyCharacterInHistoryIsParsed:
+    def test_commit_with_pipe_in_subject_is_counted(self, repo):
+        commit(repo, {"a.txt": "1\n"}, "first")
+        commit(repo, {"b.txt": "1\n2\n3\n"}, "support a | b")
+
+        result = run(repo, "--recent", "30")
+
+        assert field(result, "Total Commits") == "2"
+        assert field(result, "Lines Added") == "+4"
+        assert "support a | b" in result.stdout
+
+    def test_pipe_in_author_name_does_not_credit_another_author(self, repo):
+        commit(repo, {"a.txt": "1\n"})
+        commit(repo, {"b.txt": "1\n2\n3\n"}, env={"GIT_AUTHOR_NAME": "Bob | ACME"})
+
+        result = run(repo, "--contributors", "5")
+
+        assert field(result, "Total Contributors") == "2"
+        assert "Bob | ACME" in result.stdout
+
+    def test_file_names_are_shown_as_they_are(self, repo):
+        names = ["\u00e9t\u00e9.txt", "\u65e5\u672c.txt", 'say "hi".txt']
+        commit(repo, {name: "1\n" for name in names})
+
+        report = run(repo, "--files", "10").stdout
+
+        for name in names:
+            assert f". {name}\n" in report
+
+    def test_changes_are_counted_for_renamed_non_ascii_file(self, repo):
+        text = "".join(f"line {i}\n" for i in range(20))
+        commit(repo, {"d\u00e9j\u00e0/a.txt": text})
+        git(repo, "mv", "d\u00e9j\u00e0", "vu\u00e9")
+        commit(repo, {"vu\u00e9/a.txt": text + "more\n"})
+
+        report = run(repo, "--files", "10").stdout
+
+        assert "1. vu\u00e9/a.txt\n   Changes: 1\n   Lines: +1 / -0" in report

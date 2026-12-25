@@ -30,6 +30,10 @@ _GIT_HARDENING = [
     "-c", "log.showSignature=false",
 ]
 
+# One `git log -z --numstat` entry. The path is empty for renames, where the old
+# and new paths follow as two separate NUL-terminated fields.
+_NUMSTAT_ENTRY = re.compile(r'\n?(\d+|-)\t(\d+|-)\t(.*)', re.DOTALL)
+
 # In a partial clone git fetches missing objects on demand, through commands the
 # repo's config chooses (core.sshCommand, credential.helper).
 _GIT_ENV = {"GIT_NO_LAZY_FETCH": "1"}
@@ -149,26 +153,7 @@ class GitStats:
         )
         if result.returncode != 0:
             raise RuntimeError(f"git {args[0]} failed: {result.stderr.strip()}")
-        return result.stdout.strip()
-
-    def _resolve_rename_path(self, path: str) -> str:
-        """Resolve git rename path syntax (e.g. '{old => new}/file') to its current name."""
-        if ' => ' not in path:
-            return path
-
-        match = re.search(r'\{([^}]*)\s*=>\s*([^}]*)\}', path)
-        if match:
-            new_part = match.group(2).strip()
-            prefix = path[:match.start()]
-            suffix = path[match.end():]
-            resolved = f"{prefix}{new_part}{suffix}"
-            return resolved.replace('//', '/')
-
-        parts = path.split(' => ')
-        if len(parts) == 2:
-            return parts[1].strip()
-
-        return path
+        return result.stdout
 
     def analyze(self):
         """Perform complete repository analysis"""
@@ -183,69 +168,75 @@ class GitStats:
 
     def _analyze_commits(self):
         """Analyze commit history"""
-        # Get all commits with details
+        # Get all commits with details. Fields are NUL-separated because names,
+        # subjects and paths may contain any other character.
         log_output = self._run_git_command([
             'log',
             '--all',
-            '--pretty=format:%H|%an|%ae|%at|%s',
+            '-z',
+            '--pretty=format:%H%x00%an%x00%ae%x00%at%x00%s%x00',
             '--numstat'
         ])
 
-        if not log_output:
-            return
+        fields = log_output.split('\0')
+        pos = 0
+        while pos < len(fields):
+            if not fields[pos]:
+                # Separator between commits
+                pos += 1
+                continue
 
-        current_commit = None
-        for line in log_output.split('\n'):
-            if '|' in line and len(line.split('|')) == 5:
-                # Commit line
-                hash_val, author, email, timestamp, message = line.split('|')
-                current_commit = {
-                    'hash': hash_val,
-                    'author': author,
-                    'email': email,
-                    'timestamp': int(timestamp),
-                    'message': message,
-                    'files_changed': 0,
-                    'insertions': 0,
-                    'deletions': 0
-                }
-                self.commit_history.append(current_commit)
+            hash_val, author, email, timestamp, message = fields[pos:pos + 5]
+            pos += 5
+            current_commit = {
+                'hash': hash_val,
+                'author': author,
+                'email': email,
+                'timestamp': int(timestamp),
+                'message': message,
+                'files_changed': 0,
+                'insertions': 0,
+                'deletions': 0
+            }
+            self.commit_history.append(current_commit)
 
-                # Track time-based statistics
-                dt = datetime.fromtimestamp(int(timestamp))
-                self.daily_commits[dt.date()] += 1
-                self.hourly_commits[dt.hour] += 1
-                self.day_of_week_commits[dt.strftime('%A')] += 1
+            # Track time-based statistics
+            dt = datetime.fromtimestamp(int(timestamp))
+            self.daily_commits[dt.date()] += 1
+            self.hourly_commits[dt.hour] += 1
+            self.day_of_week_commits[dt.strftime('%A')] += 1
 
-            elif current_commit and '\t' in line:
-                # File change line
-                parts = line.split('\t')
-                if len(parts) >= 3:
-                    try:
-                        added = int(parts[0]) if parts[0] != '-' else 0
-                        deleted = int(parts[1]) if parts[1] != '-' else 0
-                        current_commit['insertions'] += added
-                        current_commit['deletions'] += deleted
-                        current_commit['files_changed'] += 1
+            # File change entries of this commit
+            while pos < len(fields):
+                entry = _NUMSTAT_ENTRY.match(fields[pos])
+                if not entry:
+                    break
+                added_str, deleted_str, filepath = entry.groups()
+                if filepath:
+                    pos += 1
+                else:
+                    # Rename: credit the current name
+                    filepath = fields[pos + 2]
+                    pos += 3
 
-                        # Bolt: Accumulate statistics per file in a single pass to avoid running up to 100 extra slow subprocesses later
-                        raw_filepath = parts[2]
-                        resolved_path = self._resolve_rename_path(raw_filepath)
-                        if resolved_path not in self._raw_file_stats:
-                            self._raw_file_stats[resolved_path] = {
-                                'changes': 0,
-                                'additions': 0,
-                                'deletions': 0
-                            }
-                        f_stat = self._raw_file_stats[resolved_path]
-                        f_stat['changes'] += 1
-                        f_stat['additions'] += added
-                        f_stat['deletions'] += deleted
-                    except ValueError:
-                        # Skip lines with non-numeric stat values (binary files, etc.)
-                        if self.verbose:
-                            print(f"Skipping non-numeric stats: {line}", file=sys.stderr)
-                        continue
+                # Binary files report '-' instead of line counts
+                added = int(added_str) if added_str != '-' else 0
+                deleted = int(deleted_str) if deleted_str != '-' else 0
+                current_commit['insertions'] += added
+                current_commit['deletions'] += deleted
+                current_commit['files_changed'] += 1
+
+                # Bolt: Accumulate statistics per file in a single pass to avoid running up to 100 extra slow subprocesses later
+                if filepath not in self._raw_file_stats:
+                    self._raw_file_stats[filepath] = {
+                        'changes': 0,
+                        'additions': 0,
+                        'deletions': 0
+                    }
+                f_stat = self._raw_file_stats[filepath]
+                f_stat['changes'] += 1
+                f_stat['additions'] += added
+                f_stat['deletions'] += deleted
 
         self.stats['total_commits'] = len(self.commit_history)
 
@@ -294,9 +285,9 @@ class GitStats:
     def _analyze_files(self):
         """Analyze file statistics"""
         # Get all files in the repository
-        files_output = self._run_git_command(['ls-files'])
+        files_output = self._run_git_command(['ls-files', '-z'])
         if files_output:
-            all_files = [f for f in files_output.split('\n') if f]
+            all_files = [f for f in files_output.split('\0') if f]
             self.stats['total_files'] = len(all_files)
             all_files_set = set(all_files)
 
