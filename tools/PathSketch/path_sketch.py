@@ -69,6 +69,13 @@ class FileInfo:
         self.path = path
         self.name = path.name
         self.is_dir = path.is_dir()
+        self.is_link = path.is_symlink()
+        self.link_target = ''
+        if self.is_link:
+            try:
+                self.link_target = os.readlink(path)
+            except OSError:
+                self.link_target = '?'
         self.is_hidden = self.name.startswith('.')
         
         try:
@@ -96,7 +103,8 @@ class DirectoryTree:
                  style: str = 'unicode',
                  colors: bool = True,
                  sort_by: str = 'name',
-                 reverse_sort: bool = False):
+                 reverse_sort: bool = False,
+                 follow_links: bool = False):
         
         self.show_hidden = show_hidden
         self.show_size = show_size
@@ -108,6 +116,7 @@ class DirectoryTree:
         self.colors = colors and self._supports_color()
         self.sort_by = sort_by
         self.reverse_sort = reverse_sort
+        self.follow_links = follow_links
         
         # Set tree style
         if style == 'ascii':
@@ -277,6 +286,23 @@ class DirectoryTree:
         
         return result
     
+    def _should_descend(self, directory: FileInfo) -> bool:
+        """False for a symlinked directory, unless following links is safe
+        
+        A link may lead out of the requested tree, or back up into it, in
+        which case following it never ends.
+        """
+        if not directory.is_link:
+            return True
+        if not self.follow_links:
+            return False
+        try:
+            # Already inside the target: opening it again would never end
+            open_dirs = {parent.resolve() for parent in directory.path.parents}
+            return directory.path.resolve() not in open_dirs
+        except (OSError, RuntimeError):
+            return False
+    
     def _generate_tree_recursive(self, path: Path, prefix: str, 
                                 output_lines: List[str], depth: int):
         """Recursively generate tree structure"""
@@ -298,6 +324,9 @@ class DirectoryTree:
             # Add file info
             info_str = self._format_file_info(file_info)
             
+            if file_info.is_link:
+                colored_name += f" -> {file_info.link_target}"
+            
             # Build line
             line = f"{prefix}{connector}{colored_name}{info_str}"
             output_lines.append(line)
@@ -313,7 +342,7 @@ class DirectoryTree:
                 self.stats['hidden_files'] += 1
             
             # Recurse into directories
-            if file_info.is_dir:
+            if file_info.is_dir and self._should_descend(file_info):
                 extension = self.style['space'] if is_last else self.style['pipe']
                 self._generate_tree_recursive(file_info.path, 
                                             prefix + extension, 
@@ -377,6 +406,9 @@ Examples:
     parser.add_argument('--gitignore', action='store_true',
                        help='Use common .gitignore patterns')
     
+    parser.add_argument('-l', '--follow-links', action='store_true',
+                       help='List the contents of symlinked directories')
+    
     # Sorting options
     parser.add_argument('--sort', choices=['name', 'size', 'modified'], 
                        default='name', help='Sort files by (default: name)')
@@ -416,7 +448,8 @@ Examples:
             style=args.style,
             colors=not args.no_color,
             sort_by=args.sort,
-            reverse_sort=args.reverse
+            reverse_sort=args.reverse,
+            follow_links=args.follow_links
         )
         
         # Generate and display tree
