@@ -297,3 +297,14 @@ class TestLooselyFormattedPlans:
         engine = _engine([_plan(_step(1, "Read"), _step(2, " "), _step(3, "Fix")), "a", "b", "c"])
         _run(engine)
         assert engine.client.prompts()[1:] == ["Read", "Fix"]
+
+
+class TestStepOrder:
+    def test_step_listed_before_its_dependency_runs_after_it(self):
+        engine = _engine(
+            [_plan(_step(2, "Deploy", [1]), _step(1, "Build"), _step(3, "Announce", [2])),
+             "a", "b", "c"])
+        output, executor = _run(engine)
+        assert engine.client.prompts()[1:] == ["Build", "Deploy", "Announce"]
+        assert [s.dependencies for s in executor.planner.plans[-1].steps] == [[], [1], [2]]
+        assert "2. Deploy (deps: [1])" in output
