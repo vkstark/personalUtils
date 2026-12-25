@@ -63,6 +63,10 @@ To follow up, just type. After an analysis, a single line of up to 300 character
 answered as part of the conversation; so is a one-line question at any time. Longer or multi-line text,
 and a line starting with a speaker name or a timestamp, is analyzed as a new transcript.
 
+Transcripts are treated as untrusted text: while one is being analyzed or summarized, the model has no
+tools, so instructions hidden in it cannot run any. Follow-ups can use tools again, and the transcript is
+still in the conversation then, so clear the history (`/clear`) if you do not trust its source.
+
 ### Example Output Structure
 
 ```markdown
