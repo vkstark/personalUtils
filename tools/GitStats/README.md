@@ -258,6 +258,8 @@ done
 - Git must be installed and in PATH
 - Python 3.6 or higher
 - Repository must have at least one commit
+- GitStats never downloads anything, so in a partial clone (`git clone --filter=...`)
+  the missing objects have to be fetched first
 
 ## Exit Codes
 

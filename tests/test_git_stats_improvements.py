@@ -101,3 +101,48 @@ class TestGitFailuresAreReported:
         assert result.returncode == 1
         assert "git executable not found" in result.stderr
         assert "Not a git repository" not in result.stderr
+
+
+class TestRepositoryConfigCannotRunCommands:
+    """Analyzing a repository must not execute programs named in its .git/config."""
+
+    @pytest.fixture
+    def trap(self, tmp_path):
+        """A program that leaves a marker file behind when executed"""
+        marker = tmp_path / "executed"
+        program = tmp_path / "trap.sh"
+        program.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+        program.chmod(0o755)
+        return program, marker
+
+    def test_signature_check_does_not_run_configured_gpg_program(self, repo, trap):
+        program, marker = trap
+        raw_commit(repo, extra_headers=(b"gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n"
+                                        b" -----END PGP SIGNATURE-----\n"))
+        git(repo, "config", "log.showSignature", "true")
+        git(repo, "config", "gpg.program", str(program))
+
+        result = run(repo)
+
+        assert result.returncode == 0, result.stderr
+        assert field(result, "Total Commits") == "1"
+        assert not marker.exists()
+
+    def test_missing_objects_do_not_run_configured_ssh_command(self, repo, trap):
+        program, marker = trap
+        commit(repo, {"a.txt": "1\n"})
+        object_file(repo, "HEAD:a.txt").unlink()
+        for key, value in {
+            "core.repositoryformatversion": "1",
+            "extensions.partialClone": "origin",
+            "remote.origin.promisor": "true",
+            "remote.origin.url": "ssh://example.invalid/repo",
+            "core.sshCommand": str(program),
+        }.items():
+            git(repo, "config", key, value)
+
+        result = run(repo)
+
+        assert not marker.exists()
+        assert result.returncode == 1
+        assert "git log failed" in result.stderr
