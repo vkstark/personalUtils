@@ -56,6 +56,8 @@ python code_whisper.py [options]
 | `--no-color`             | Disable colored terminal output                  |
 | `--version`              | Show version number                              |
 
+**Complexity** is cyclomatic: 1 per function, plus 1 for each `if`/`elif`, loop, `except`, extra `and`/`or` operand, conditional expression, comprehension loop or filter, and `match` case other than a catch-all `case _:`.
+
 With `--format json` or `--format markdown`, stdout contains only the report; progress messages go to stderr, so the output can be piped straight into `jq` or redirected to a file.
 
 <br></br>
