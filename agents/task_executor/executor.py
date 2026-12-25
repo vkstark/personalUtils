@@ -282,13 +282,21 @@ When executing tasks:
                 plan.status = "failed"
                 break
 
+        manual_actions = [
+            (step.step_number, action)
+            for step in plan.steps
+            for action in (step.outputs or {}).get("manual_actions", [])
+        ]
+
         # Check final status
         if self.planner.is_plan_complete(plan):
             plan.status = "done"
             recovered = sum(
                 len((step.outputs or {}).get("recovered_failures", [])) for step in plan.steps
             )
-            if recovered:
+            if manual_actions:
+                pass  # Not a success yet; listed below.
+            elif recovered:
                 results.append(
                     f"\n✅ All steps completed. {recovered} tool call(s) failed on the way "
                     "and were retried, see ⚠️  above."
@@ -310,6 +318,11 @@ When executing tasks:
                 f"\n⚠️  Stalled: {len(stalled)} step(s) could not run due to unmet dependencies"
             )
             plan.status = "failed"
+
+        # Also after a failure: the steps before it may have left some.
+        if manual_actions:
+            results.append(f"\n⚠️  Not finished: {len(manual_actions)} action(s) need you:")
+            results.extend(f"- Step {n}: {action}" for n, action in manual_actions)
 
         # Attach reasoning trace to conversation
         self.reasoner.attach_to_conversation(self.chat_engine.conversation)
@@ -361,8 +374,18 @@ When executing tasks:
             result = "".join(response_parts)
 
             new_messages = [m for m in convo.messages if id(m) not in prior_ids]
-            tools_ran = any(m.role == "tool" for m in new_messages)
-            turn_error, partial_answer = self._detect_turn_failure(result, tools_ran)
+            new_tool_messages = [m for m in new_messages if m.role == "tool"]
+            turn_error, partial_answer = self._detect_turn_failure(
+                result, bool(new_tool_messages))
+
+            payloads = [self._parse_tool_payload(m) for m in new_tool_messages]
+            manual_actions = [
+                str(p.get("error") or "manual action required")
+                for p in payloads if p.get("requires_manual_action")
+            ]
+            if manual_actions:
+                step.outputs = {"manual_actions": manual_actions}
+
             unresolved, retried, corrected = self._sort_tool_failures(new_messages)
             if (
                 corrected and not unresolved and not turn_error
@@ -403,7 +426,7 @@ When executing tasks:
                     result_lines.append(f"   ✓ {answer}")
                 if retried or corrected:
                     recovered = [call.describe_failure() for call in retried + corrected]
-                    step.outputs = {"recovered_failures": recovered}
+                    step.outputs = {**(step.outputs or {}), "recovered_failures": recovered}
                     result_lines.extend(
                         f"   ⚠️  {failure[:300]} (then retried)" for failure in recovered
                     )

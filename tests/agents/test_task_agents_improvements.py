@@ -308,3 +308,42 @@ class TestStepOrder:
         assert engine.client.prompts()[1:] == ["Build", "Deploy", "Announce"]
         assert [s.dependencies for s in executor.planner.plans[-1].steps] == [[], [1], [2]]
         assert "2. Deploy (deps: [1])" in output
+
+
+class TestManualActions:
+    def test_pending_manual_action_is_listed_instead_of_success(self):
+        command = "Run manually: python tools/SnippetManager/snippet_manager.py delete 7"
+        engine = _engine(
+            [_plan(_step(1, "Delete snippet 7", tool="snippets"), _step(2, "Say bye")),
+             [("snippets", {})], "I asked for the deletion.", "Bye."],
+            tools={"snippets": lambda arguments: _result(
+                ToolStatus.MANUAL_REQUIRED, stdout=command)},
+        )
+        output, _ = _run(engine)
+        assert "Bye." in output
+        assert f"Step 1: {command}" in output
+        assert "completed successfully" not in output
+
+    def test_manual_action_is_listed_when_a_later_step_fails(self):
+        engine = _engine(
+            [_plan(_step(1, "Delete snippet 7", tool="snippets"), _step(2, "Say bye")),
+             [("snippets", {})], "I asked for the deletion.", RuntimeError("network down")],
+            tools={"snippets": lambda arguments: _result(
+                ToolStatus.MANUAL_REQUIRED, stdout="Run manually: delete 7")},
+        )
+        output, _ = _run(engine)
+        assert "Execution failed at step 2" in output
+        assert "Step 1: Run manually: delete 7" in output
+
+    def test_manual_action_survives_next_to_a_retried_call(self):
+        replies = [_result(ToolStatus.TIMEOUT, error_message="timed out"), _result(stdout="ok")]
+        engine = _engine(
+            [_plan(_step(1, "Tidy up")), [("list", {})], [("list", {}), ("snippets", {})], "Ok."],
+            tools={"list": lambda arguments: replies.pop(0),
+                   "snippets": lambda arguments: _result(
+                       ToolStatus.MANUAL_REQUIRED, stdout="Run manually: delete 7")},
+        )
+        output, _ = _run(engine)
+        assert "Step 1: Run manually: delete 7" in output
+        assert "timed out" in output
+        assert "All steps completed" not in output
