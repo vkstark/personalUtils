@@ -74,7 +74,7 @@ All **12 personalUtils** are available as function calling tools:
 | 3 | **DuplicateFinder** | Find duplicate files by hash or filename |
 | 4 | **SnippetManager** | Store and retrieve code snippets with tags |
 | 5 | **BulkRename** | Batch rename files with patterns/regex |
-| 6 | **EnvManager** | Manage .env configuration files |
+| 6 | **EnvManager** | List .env variables or compare two .env files, values hidden |
 | 7 | **FileDiff** | Compare files and show differences |
 | 8 | **GitStats** | Analyze git repository statistics |
 | 9 | **ImportOptimizer** | Optimize Python import statements |

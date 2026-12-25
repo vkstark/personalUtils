@@ -502,3 +502,44 @@ class TestSsrfGuard:
         result = ToolExecutor().execute("test_api_endpoint", {"url": url})
         assert result.status == ToolStatus.ERROR
         assert "Invalid URL" in result.error_message
+
+
+class TestCompareEnvFiles:
+    """manage_env_files compare runs in the chat and keeps values private."""
+
+    def test_missing_and_differing_variables_are_named_without_values(self, tmp_path):
+        (tmp_path / ".env").write_text("SHARED=1\nDB_PASSWORD=hunter2\nPORT=80\n")
+        (tmp_path / ".env.example").write_text("SHARED=1\nDB_PASSWORD=changeme\nPORT=80\nSENTRY_DSN=\n")
+        result = ToolExecutor(sandbox_root=str(tmp_path)).execute(
+            "manage_env_files", {"action": "compare", "file_path": ".env", "compare_with": ".env.example"})
+        assert result.status == ToolStatus.SUCCESS, result.error_message or result.stdout
+        assert "SENTRY_DSN" in result.stdout and "DB_PASSWORD" in result.stdout
+        assert "hunter2" not in result.stdout and "changeme" not in result.stdout
+        assert result.has_side_effects is False
+
+    def test_second_file_is_required_and_sandboxed(self, tmp_path):
+        root = tmp_path / "root"
+        root.mkdir()
+        (root / ".env").write_text("A=1\n")
+        (tmp_path / "other.env").write_text("B=1\n")
+        executor = ToolExecutor(sandbox_root=str(root))
+        missing = executor.execute("manage_env_files", {"action": "compare"})
+        assert "compare_with" in (missing.error_message or "")
+        outside = executor.execute("manage_env_files", {"action": "compare", "compare_with": "../other.env"})
+        assert outside.error_type == "SecurityError"
+
+    def test_key_file_is_not_read_as_variables(self, tmp_path):
+        (tmp_path / ".env").write_text("A=1\n")
+        (tmp_path / "server.pem").write_text("-----BEGIN PRIVATE KEY-----\nabcSECRETdef==\n")
+        result = ToolExecutor(sandbox_root=str(tmp_path)).execute(
+            "manage_env_files", {"action": "compare", "compare_with": "server.pem"})
+        assert "SECRET" not in (result.stdout or "")
+        assert result.error_type == "SecurityError"
+
+    def test_validate_command_works_from_the_project_directory(self, tmp_path):
+        (tmp_path / "my.env").write_text("A=1\n")
+        executor = ToolExecutor(sandbox_root=str(tmp_path))
+        result = executor.execute("manage_env_files", {"action": "validate", "file_path": "my.env"})
+        argv = shlex.split(result.stdout.split("manually: ")[1])
+        done = subprocess.run([sys.executable, *argv[1:]], cwd=executor.utils_dir, capture_output=True, encoding="utf-8")
+        assert done.returncode == 0, done.stderr
