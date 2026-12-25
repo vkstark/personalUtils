@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .tool_result import ToolExecutionResult, ToolStatus
+from .git_sandbox import check_repository
 
 # Cap captured subprocess stdout so a single tool call can't exhaust memory,
 # balloon the persisted 0600 history, or blow up OpenAI token spend.
@@ -206,6 +207,9 @@ class ToolExecutor:
                 return f"Argument '{key}' may not start with '-': {value!r}"
         if function_name == "test_api_endpoint":
             return self._check_url(args.get("url"))
+        if function_name == "analyze_git_repository" and self.sandbox_root is not None:
+            repo = Path(args.get("repo_path") or ".").resolve()
+            return check_repository(repo, self.sandbox_root, _child_env(), self.timeout)
         return None
 
     def execute(self, function_name: str, arguments: Dict[str, Any]) -> ToolExecutionResult:

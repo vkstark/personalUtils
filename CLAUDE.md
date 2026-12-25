@@ -174,6 +174,7 @@ reasoning-style (no `temperature`, `max_completion_tokens`) via `ChatEngine.REAS
 ### Security model (local, single-user)
 
 `ToolExecutor` accepts `sandbox_root` (path args must resolve inside it — the CLI roots this at the cwd)
+— for git, `git_sandbox.py` also refuses repositories whose `.git` leads outside the root —
 and an `allowed_url_hosts` SSRF allow-list (non-http(s) schemes and loopback/link-local/RFC1918
 destinations are rejected for the API-tester tool). Conversation history is written `0600` with a `0700`
 parent dir. Subprocess timeout is `Settings.tool_timeout_seconds`. Tools still run with `shell=False`.
