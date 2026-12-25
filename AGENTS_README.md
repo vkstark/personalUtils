@@ -44,11 +44,22 @@ print(analysis)
 summary = analyzer.quick_summary(transcript_text)
 print(summary["summary"])
 
+# Transcript file: .txt, .md, or .srt/.vtt subtitles (timings are removed)
+analysis = analyzer.analyze_file("~/talks/interview.vtt")
+
 # Ask about what was analyzed
 answer = analyzer.follow_up("Expand on step 3 of the action pathway")
 ```
 
-In the CLI, just type the follow-up. After an analysis, a single line of up to 300 characters is
+In the CLI, analyze a file by typing its path as the whole message (put an absolute path in quotes, since
+a leading `/` starts a command):
+
+```
+You: ~/talks/interview.vtt
+You: "/home/me/talks/interview.vtt"
+```
+
+To follow up, just type. After an analysis, a single line of up to 300 characters is
 answered as part of the conversation; so is a one-line question at any time. Longer or multi-line text,
 and a line starting with a speaker name or a timestamp, is analyzed as a new transcript.
 
@@ -445,7 +456,8 @@ agents/
 │   └── reasoner.py
 ├── transcript_analyzer/             # NEW
 │   ├── __init__.py
-│   └── analyzer.py
+│   ├── analyzer.py
+│   └── transcript_file.py           # Reads .txt/.md/.srt/.vtt files
 ├── trillionaire_futurist/           # NEW
 │   ├── __init__.py
 │   └── futurist.py

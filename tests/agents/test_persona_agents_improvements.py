@@ -209,5 +209,75 @@ class TestAnalyzerFollowUps:
         assert f"START---\n{transcript}\n---" in client.prompts()[-1]
 
 
+class TestTranscriptFiles:
+    VTT = (
+        "WEBVTT\nKind: captions\n\nNOTE exported by a tool\n\n"
+        "intro\n00:00:01.000 --> 00:00:02.000 align:start\n"
+        "<v Ann>We shipped <i>late</i> &amp; tired\n\n"
+        "00:00:02.000 --> 00:00:04.000\n<v Bob>Why<00:00:03.000><c> was that?</c>\n"
+    )
+    VTT_TEXT = "Ann: We shipped late & tired\nBob: Why was that?"
+    SRT = (
+        "1\r\n00:00:01,000 --> 00:00:02,000\r\nAnn: hello\r\n\r\n"
+        "2\r\n00:00:02,000 --> 00:00:03,000\r\nAnn: hello\r\nBob: 42\r\n"
+    )
+
+    @staticmethod
+    def _transcripts(client):
+        return [p.split("START---\n", 1)[1].split("\n---TRANSCRIPT", 1)[0]
+                for p in client.prompts()]
+
+    @pytest.mark.parametrize("name,data,expected", [
+        ("a.vtt", VTT.encode("utf-8"), VTT_TEXT),
+        ("a.srt", b"\xef\xbb\xbf" + SRT.encode("utf-8"), "Ann: hello\nBob: 42"),
+        # No blank line between cues, and one that only looks blank
+        ("a.srt", b"1\n00:00:01,000 --> 00:00:02,000\nhello\n2\n00:00:02,000 --> 00:00:03,000\n"
+                  b"it was\n \n3\n00:00:03,000 --> 00:00:04,000\n1984", "hello\nit was\n1984"),
+        ("a.txt", "Ann: caf\u00e9".encode("utf-16"), "Ann: caf\u00e9"),
+        ("a.txt", "Ann: it\u2019s".encode("cp1252"), "Ann: it\u2019s"),
+        ("a.txt", b"Why did it fail?", "Why did it fail?"),
+    ])
+    def test_analyze_file_sends_the_spoken_text(self, tmp_path, name, data, expected):
+        (tmp_path / name).write_bytes(data)
+        analyzer, client = _agent(TranscriptAnalyzer)
+        assert analyzer.analyze_file(str(tmp_path / name)) == "ok"
+        assert self._transcripts(client) == [expected]
+
+    @pytest.mark.parametrize("message", ["my talk.vtt", "~/my talk.vtt", '"{home}/my talk.vtt"'])
+    def test_path_typed_in_the_cli_analyzes_the_file(self, tmp_path, monkeypatch, message):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        (tmp_path / "my talk.vtt").write_text(self.VTT, encoding="utf-8")
+        engine = _engine()
+        manager = AgentManager(settings=engine.settings)
+        manager.set_current_agent(AgentType.TRANSCRIPT_ANALYZER, chat_engine=engine)
+
+        manager.dispatch(message.format(home=tmp_path))
+        assert self._transcripts(engine.client) == [self.VTT_TEXT]
+
+    def test_mistyped_path_is_reported_instead_of_analyzed(self):
+        analyzer, client = _agent(TranscriptAnalyzer)
+        with pytest.raises(FileNotFoundError, match="no-such-talk.vtt"):
+            analyzer.analyze("no-such-talk.vtt")
+        assert client.requests == []
+
+    def test_text_that_only_mentions_a_file_is_still_a_transcript(self):
+        analyzer, client = _agent(TranscriptAnalyzer)
+        analyzer.analyze("Ann: the notes are in notes.txt")
+        assert self._transcripts(client) == ["Ann: the notes are in notes.txt"]
+
+    def test_empty_transcripts_are_rejected_before_any_request(self, tmp_path):
+        silent = tmp_path / "silent.vtt"
+        silent.write_text("WEBVTT\n\n00:01.000 --> 00:02.000\n\n", encoding="utf-8")
+        analyzer, client = _agent(TranscriptAnalyzer)
+        with pytest.raises(ValueError, match="silent.vtt contains no text"):
+            analyzer.analyze_file(silent)
+        for method in (analyzer.analyze, analyzer.quick_summary):
+            with pytest.raises(ValueError, match="no text"):
+                method(" \n")
+        assert client.requests == []
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
