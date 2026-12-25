@@ -108,3 +108,29 @@ class TestStepAnswers:
             f"| f{n}.py | {n} |" for n in range(50))
         output, _ = _run(_engine([_plan(_step(1, "Tabulate the TODOs")), answer]))
         assert f"\n\n{answer}\n" in output
+
+
+class TestPlanningCall:
+    def test_no_tool_is_offered_or_run_while_planning(self):
+        engine = _engine(
+            [_plan(_step(1, "Convert a.json", tool="convert")),
+             [("convert", {"path": "a.json"})], "Converted."],
+            tools={"convert": lambda arguments: _result(stdout="ok")},
+        )
+        output, _ = _run(engine)
+        planning, execution = engine.client.requests[:2]
+        assert "tools" not in planning
+        assert [t["function"]["name"] for t in execution["tools"]] == ["convert"]
+        assert "Converted." in output
+
+    def test_tools_are_reattached_when_planning_fails(self):
+        engine = _engine(
+            [ConnectionError("offline")],
+            tools={"convert": lambda arguments: _result(stdout="ok")},
+        )
+        try:
+            _run(engine)
+        except ConnectionError:
+            pass
+        assert "tools" not in engine.client.requests[0]
+        assert [t["function"]["name"] for t in engine.tools] == ["convert"]
