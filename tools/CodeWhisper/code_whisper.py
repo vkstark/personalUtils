@@ -1198,6 +1198,11 @@ Examples:
     
     args = parser.parse_args()
     
+    # Escape what the console encoding can't represent (emoji on cp1252 or ASCII)
+    # rather than losing the whole report to a UnicodeEncodeError
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(errors='backslashreplace')
+    
     # Progress messages must not end up inside a machine-readable report on stdout
     status = sys.stdout if args.format == 'terminal' else sys.stderr
     
@@ -1278,7 +1283,14 @@ Examples:
                 print(f"Analysis saved to: {args.output}", file=status)
             else:
                 print(output)
+        
+        # Surface a closed pipe here rather than during interpreter shutdown
+        sys.stdout.flush()
     
+    except BrokenPipeError:
+        # The reader (e.g. "| head") has seen enough; keep the shutdown flush quiet too
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(0)
     except FileNotFoundError as e:
         print(f"Error: File or directory not found - {e}", file=sys.stderr)
         sys.exit(1)

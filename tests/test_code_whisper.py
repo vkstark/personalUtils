@@ -137,3 +137,25 @@ class TestPerformance:
         prints = analyze(tmp_path, source)[1]["functions"][0]["prints"]
         assert len(prints) == 20001
         assert prints[-1] == "print('\u00e9\u00e9',\n        2)"
+
+
+class TestConsole:
+    @pytest.mark.parametrize("encoding", ["cp1252", "ascii"])
+    def test_report_survives_a_console_without_emoji(self, tmp_path, encoding):
+        (tmp_path / "a.py").write_text("def hello():\n    pass\n")
+        proc = run(tmp_path, PYTHONIOENCODING=encoding)
+        assert proc.returncode == 0, proc.stderr
+        assert b"hello()" in proc.stdout
+        assert proc.stderr == b""
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX pipe semantics")
+    def test_closed_pipe_is_not_an_error(self, tmp_path):
+        (tmp_path / "a.py").write_text("".join(f"def f{i}(): pass\n" for i in range(5000)))
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT), str(tmp_path), "--no-color"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        proc.stdout.close()
+        assert proc.stderr.read() == b""
+        proc.stderr.close()
+        assert proc.wait(timeout=60) == 0
