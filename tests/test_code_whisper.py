@@ -1,0 +1,64 @@
+"""CodeWhisper: the analyzer must report what is really in the code, in every output mode."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "tools" / "CodeWhisper" / "code_whisper.py"
+
+
+def run(*args, cwd=None, timeout=60, **env):
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *map(str, args)], cwd=cwd, timeout=timeout,
+        capture_output=True, env={**os.environ, "PYTHONIOENCODING": "utf-8", **env},
+    )
+
+
+def report(*args, **kwargs):
+    """Parsed JSON report, tolerating progress lines in front of it"""
+    proc = run(*args, "--format", "json", **kwargs)
+    out = proc.stdout.decode("utf-8")
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(out[out.index("{"):]) if "{" in out else {"files": {}}
+
+
+def analyze(tmp_path, source, *args):
+    """Report for a single file holding source (str or bytes)"""
+    path = tmp_path / "sample.py"
+    path.write_bytes(source if isinstance(source, bytes) else source.encode("utf-8"))
+    data = report(path, *args)
+    return data["statistics"], data["files"][str(path)]
+
+
+def scanned(data, root):
+    return sorted(Path(p).relative_to(root).as_posix() for p in data["files"])
+
+
+class TestScanScope:
+    @pytest.mark.parametrize("parent", ["me.github.io", "my-venv-tools"])
+    def test_project_path_containing_an_excluded_name_is_scanned(self, tmp_path, parent):
+        root = tmp_path / parent
+        for name in ("app.py", ".git/hook.py", ".venv/lib/dep.py", "pkg/__pycache__/x.py", "pkg/mod.py"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("x = 1\n")
+        assert scanned(report(root), root) == ["app.py", "pkg/mod.py"]
+
+    def test_similarly_named_files_are_not_excluded(self, tmp_path):
+        (tmp_path / "venv").mkdir()
+        (tmp_path / "venv" / "dep.py").write_text("x = 1\n")
+        (tmp_path / "venv_utils.py").write_text("x = 1\n")
+        assert scanned(report(tmp_path), tmp_path) == ["venv_utils.py"]
+
+    def test_user_pattern_ignores_the_parent_path(self, tmp_path):
+        root = tmp_path / "checks" / "proj"
+        for name in ("app.py", "checks/a.py", "build/b.py", "gen/c.py"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("x = 1\n")
+        data = report("proj", "--exclude", "checks", "--exclude", "proj/build", "--exclude", "*/gen/*",
+                      cwd=root.parent)
+        assert list(data["files"]) == [os.path.join("proj", "app.py")]
+        data = report(root, "--exclude", "checks")
+        assert scanned(data, root) == ["app.py", "build/b.py", "gen/c.py"]
