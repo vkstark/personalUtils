@@ -1,6 +1,8 @@
 """CodeWhisper: the analyzer must report what is really in the code, in every output mode."""
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -186,3 +188,35 @@ class TestStatsOnly:
         out = tmp_path / "stats.txt"
         assert run(project, "--stats-only", "-o", out).returncode == 0
         assert "Functions: 1" in out.read_text(encoding="utf-8")
+
+
+class TestExcludeOption:
+    @pytest.fixture
+    def project(self, tmp_path):
+        for name in ("app.py", "test_app.py", "migrations/m1.py", ".venv/lib/dep.py", ".git/hook.py"):
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text("def hello():\n    pass\n")
+        return tmp_path
+
+    def test_exclude_adds_to_the_default_excludes(self, project):
+        data = report(project, "--exclude", "test_*", "--exclude", "migrations")
+        assert scanned(data, project) == ["app.py"]
+
+    def test_documented_examples_run(self, project):
+        help_text = run("--help").stdout.decode("utf-8")
+        readme = (SCRIPT.parent / "README.md").read_text(encoding="utf-8")
+        examples = [
+            line.split("#")[0].strip().split(" ", 1)[1:]
+            for line in help_text.split("Examples:")[1].splitlines() if line.strip()
+        ]
+        assert len(examples) >= 6
+        documented = re.findall(r"`python (\S+\.py)(?: ([^`]*))?`", readme)
+        assert len(documented) >= 6
+        for script, arguments in documented:
+            assert (SCRIPT.parent / script).is_file(), script
+            examples.append([arguments])
+        for example in examples:
+            args = shlex.split("".join(example))
+            args = ["." if a.endswith("path/to/project") else a for a in args]
+            proc = run(*args, cwd=project)
+            assert proc.returncode == 0, (args, proc.stderr)
