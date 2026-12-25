@@ -357,3 +357,35 @@ class TestToolCallLimit:
         assert engine.stats["tool_calls_made"] == limit
         assert ["tool_choice" in r for r in engine.client.requests] == [False] * limit + [True]
         assert history(engine)[-1] == ("assistant", "Summary of what I found")
+
+
+class TestAbnormalReplies:
+    """Each ending is checked for a plain, a streamed and an after-a-tool reply."""
+
+    CASES = {
+        "budget spent": (None, "length", None, ["No reply", "4096", "MAX_TOKENS"]),
+        "cut off": ("Once upon a", "length", None, ["Once upon a", "cut off", "MAX_TOKENS"]),
+        "filtered": (None, "content_filter", None, ["content filter"]),
+        "refusal": (None, "stop", "I can't help with that.", ["I can't help with that."]),
+    }
+
+    @pytest.mark.parametrize("case", CASES)
+    @pytest.mark.parametrize("path", ["plain", "streamed", "after a tool"])
+    def test_user_is_told_what_happened(self, case, path):
+        content, finish_reason, refusal, expected = self.CASES[case]
+        whole = reply(content, finish_reason=finish_reason, refusal=refusal)
+        script = {
+            "plain": [whole],
+            "streamed": [[chunk(content=content, refusal=refusal), chunk(finish_reason=finish_reason)]],
+            "after a tool": [reply(calls=["c1"]), whole],
+        }[path]
+        engine = make_engine(*script)
+
+        answer = ask(engine, stream=path == "streamed")
+
+        for text in expected:
+            assert text in answer
+        assert history(engine)[-1] == ("assistant", answer)
+
+        # A reply that ends normally is passed through untouched
+        assert ask(make_engine(reply("fine")), stream=False) == "fine"

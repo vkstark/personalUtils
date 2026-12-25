@@ -318,6 +318,33 @@ class ChatEngine:
             model, usage.prompt_tokens, usage.completion_tokens
         )
 
+    @staticmethod
+    def _ending_notice(finish_reason: Optional[str], has_text: bool, max_tokens: int) -> str:
+        """
+        Explains a reply that did not end normally; "" for one that did.
+
+        Without it, a reasoning model that spends its whole budget thinking (or
+        a filtered reply) reaches the user as a silent blank.
+        """
+        if finish_reason == "length" and has_text:
+            notice = f"[Reply cut off at the {max_tokens}-token limit. Raise MAX_TOKENS for longer replies.]"
+        elif finish_reason == "length":
+            notice = f"[No reply: the model used all {max_tokens} tokens before answering. Raise MAX_TOKENS.]"
+        elif finish_reason == "content_filter":
+            notice = "[Reply stopped by the API's content filter.]"
+        else:
+            return ""
+        return f"\n\n{notice}" if has_text else notice
+
+    def _reply_text(self, choice: Any, max_tokens: int) -> str:
+        """The text of a completed choice: its content or refusal, plus any ending notice."""
+        text = choice.message.content or ""
+        refusal = getattr(choice.message, "refusal", None)
+        if not text and isinstance(refusal, str):
+            text = refusal
+        finish_reason = getattr(choice, "finish_reason", None)
+        return text + self._ending_notice(finish_reason, bool(text), max_tokens)
+
     def _chat_completion(
         self, model: str, max_tokens: int, temperature: float
     ) -> tuple[str, bool]:
@@ -360,7 +387,7 @@ class ChatEngine:
             )
             return tool_response, True  # Tool calls were handled
 
-        return message.content or "", False  # No tool calls
+        return self._reply_text(response.choices[0], max_tokens), False  # No tool calls
 
     def _chat_stream(
         self, model: str, max_tokens: int, temperature: float
@@ -397,6 +424,7 @@ class ChatEngine:
         tool_calls: List[Dict[str, Any]] = []
         content_parts = []
         usage = None
+        finish_reason: Optional[str] = None
 
         chunk: ChatCompletionChunk
         for chunk in stream:
@@ -404,12 +432,19 @@ class ChatEngine:
             if not chunk.choices:
                 continue
 
+            finish_reason = getattr(chunk.choices[0], "finish_reason", None) or finish_reason
             delta = chunk.choices[0].delta
 
             # Handle content
             if delta.content:
                 content_parts.append(delta.content)
                 yield delta.content, False
+
+            # A refusal is streamed in its own field, with no content
+            refusal = getattr(delta, "refusal", None)
+            if isinstance(refusal, str) and refusal:
+                content_parts.append(refusal)
+                yield refusal, False
 
             # Handle tool calls
             if delta.tool_calls:
@@ -430,6 +465,11 @@ class ChatEngine:
                             tool_calls[tc.index]["function"]["arguments"].append(tc.function.arguments)
 
         self._record_usage(model, usage)
+
+        if not tool_calls:
+            notice = self._ending_notice(finish_reason, bool(content_parts), max_tokens)
+            if notice:
+                yield notice, False
 
         # Handle tool calls if present
         if tool_calls:
@@ -630,7 +670,7 @@ class ChatEngine:
                 )
 
             # Add the final response to conversation
-            final_content = followup_message.content or ""
+            final_content = self._reply_text(response.choices[0], max_tokens)
             if final_content:
                 self.conversation.add_message(role="assistant", content=final_content)
 
