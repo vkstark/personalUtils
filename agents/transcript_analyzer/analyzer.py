@@ -6,11 +6,13 @@ business value, mental models, and strategic frameworks.
 """
 
 import re
-from typing import Optional, Dict, Any
+from pathlib import Path
+from typing import Optional, Dict, Any, Union
 from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings
 from ChatSystem.core.conversation import SUMMARY_MESSAGE_PREFIX
 from ..persona_agent import PersonaAgent
+from .transcript_file import find_transcript_file, read_transcript_file
 
 # Opening lines of the requests that carry a transcript. They also show, in a
 # reloaded history, that a transcript has already been analyzed.
@@ -400,15 +402,57 @@ Begin every analysis by carefully reading the transcript multiple times, then pr
         any short single line once a transcript has been analyzed, unless it
         starts like a transcript (a speaker name or a timestamp).
 
+        A message that is just the path of a .txt, .md, .srt or .vtt file
+        analyzes that file, as `analyze_file()` does.
+
         Args:
             transcript (str): The text of the transcript to be analyzed.
 
         Returns:
             str: A detailed analysis report in Markdown format.
+
+        Raises:
+            ValueError: If the transcript is empty.
+            FileNotFoundError: If `transcript` is the path of a missing file.
         """
+        self._require_transcript(transcript)
+        path = find_transcript_file(transcript)
+        if path is not None:
+            return self.analyze_file(path)
         if self._is_follow_up(transcript):
             return self.follow_up(transcript)
+        return self._report(transcript)
 
+    def analyze_file(self, path: Union[str, Path]) -> str:
+        """
+        Performs a comprehensive analysis of a transcript file.
+
+        SubRip (.srt) and WebVTT (.vtt) subtitles are reduced to their spoken
+        text first, since cue numbers and timings only cost tokens.
+
+        Args:
+            path (Union[str, Path]): The transcript file.
+
+        Returns:
+            str: A detailed analysis report in Markdown format.
+
+        Raises:
+            OSError: If the file cannot be read.
+            ValueError: If the file contains no transcript text.
+        """
+        path = Path(path).expanduser()
+        transcript = read_transcript_file(path)
+        self._require_transcript(transcript, str(path))
+        return self._report(transcript)
+
+    @staticmethod
+    def _require_transcript(transcript: str, source: str = "The transcript") -> None:
+        """Rejects an empty transcript, which the LLM would answer with fiction."""
+        if not transcript or not transcript.strip():
+            raise ValueError(f"{source} contains no text to analyze")
+
+    def _report(self, transcript: str) -> str:
+        """Requests the full analysis report for a transcript."""
         analysis_prompt = f"""{_ANALYSIS_REQUEST}
 
 ---TRANSCRIPT START---
@@ -466,7 +510,11 @@ Provide your complete analysis report following the structured format."""
 
         Returns:
             Dict[str, Any]: A dictionary containing the summary.
+
+        Raises:
+            ValueError: If the transcript is empty.
         """
+        self._require_transcript(transcript)
         summary_prompt = f"""{_SUMMARY_REQUEST}
 1. Top 3 business values
 2. Top 3 skills demonstrated
