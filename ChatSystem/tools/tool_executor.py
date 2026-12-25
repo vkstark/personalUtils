@@ -125,8 +125,9 @@ class ToolExecutor:
                 of this file. Defaults to None.
             timeout (int, optional): Per-tool subprocess timeout in seconds.
                 Defaults to 60.
-            sandbox_root (Optional[str], optional): If set, every path-typed tool
-                argument must resolve within this directory; out-of-root paths are
+            sandbox_root (Optional[str], optional): If set, tools run with this
+                directory as their working directory, and every path-typed tool
+                argument must resolve within it; out-of-root paths are
                 rejected (defends against arbitrary file read / exfiltration). If
                 None, no path sandboxing is applied. Defaults to None.
             allowed_url_hosts (Optional[List[str]], optional): Hostnames that are
@@ -136,7 +137,8 @@ class ToolExecutor:
         """
         # Get utilities directory
         if utils_dir:
-            self.utils_dir = Path(utils_dir)
+            # Absolute, because the child may run in a different directory
+            self.utils_dir = Path(utils_dir).resolve()
         else:
             # Assume we're in ChatSystem, go up one level
             self.utils_dir = Path(__file__).parent.parent.parent
@@ -172,12 +174,16 @@ class ToolExecutor:
         "compare_files": {0, 1},
     }
 
+    def _resolve_path(self, value: str) -> Path:
+        """Resolve a path argument the way the child will (it runs in the sandbox root)."""
+        return Path(self.sandbox_root or "", value).resolve()
+
     def _check_path(self, value: str) -> Optional[str]:
         """Return an error message if `value` is outside the sandbox root, else None."""
         if self.sandbox_root is None or not value:
             return None
         try:
-            resolved = Path(value).resolve()
+            resolved = self._resolve_path(value)
         except (OSError, ValueError):
             return f"Invalid path: {value}"
         if resolved == self.sandbox_root or resolved.is_relative_to(self.sandbox_root):
@@ -221,7 +227,7 @@ class ToolExecutor:
                 # is exempt: it reads .env on purpose and redacts values.
                 if function_name != "manage_env_files":
                     try:
-                        resolved = Path(value).resolve()
+                        resolved = self._resolve_path(value)
                     except (OSError, ValueError):
                         resolved = None
                     if resolved is not None and _is_secret_file(resolved):
@@ -249,7 +255,7 @@ class ToolExecutor:
         """
         extensions = {_dotted_extension(str(ext)).lower() for ext in args.get("extensions") or _TODO_EXTENSIONS}
         try:
-            for root, dirs, files in os.walk(Path(args.get("path") or ".").resolve()):
+            for root, dirs, files in os.walk(self._resolve_path(args.get("path") or ".")):
                 dirs[:] = [d for d in dirs if d not in _TODO_SKIPPED_DIRS and not d.startswith(".")]
                 for name in files:
                     file = Path(root, name)
@@ -578,6 +584,7 @@ class ToolExecutor:
                 timeout=self.timeout,
                 check=False,
                 shell=False,  # Explicitly disable shell for security
+                cwd=self.sandbox_root,  # relative and defaulted paths stay inside it
                 env=_child_env(),  # least privilege: strip parent secrets
             )
 
