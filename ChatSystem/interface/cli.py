@@ -3,12 +3,16 @@
 ChatCLI - Interactive CLI interface with Rich formatting
 """
 
+import argparse
+import contextlib
 import os
+import re
 import select
+import stat
 import sys
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.markup import escape
@@ -25,6 +29,15 @@ from ..core.conversation import ConversationManager
 from ..core import sessions
 from ..tools.tool_registry import ToolRegistry
 from agents.agent_manager import AgentManager, AgentType
+from agents.transcript_analyzer.analyzer import TranscriptAnalyzer
+
+# ChatEngine explains a missing answer in the reply itself. When the whole reply
+# is such a notice, a script must see a failure, not an answer.
+_NO_ANSWER = re.compile(
+    r"\[No reply: .*\]|\[Reply stopped by the API's content filter\.\]"
+    r"|Error: Tool executor not configured|Error: Maximum tool call depth \(\d+\) exceeded\.",
+    re.DOTALL,
+)
 
 
 def _more_input_waiting() -> bool:
@@ -38,14 +51,14 @@ def _more_input_waiting() -> bool:
 class ChatCLI:
     """Interactive chat CLI with Rich formatting"""
 
-    def __init__(self, settings: Optional[Settings] = None):
+    def __init__(self, settings: Optional[Settings] = None, save_history: bool = True):
         self.settings = settings or get_settings()
         self.console = Console()
         self.cli_config = self.settings.get_cli_config()
         # Saving needs both auto_save_history switches on (cli: here,
         # conversation: in ChatEngine), so turning off either one is enough to
-        # keep a chat off the disk.
-        self.save_history = self.cli_config["auto_save_history"]
+        # keep a chat off the disk. So is save_history=False (one-shot runs).
+        self.save_history = save_history and self.cli_config["auto_save_history"]
 
         # Initialize tools: sandbox path args to the working directory and apply
         # the configured per-tool timeout (full security hardening).
@@ -596,8 +609,38 @@ Type your message or try these commands:
 
         self._activate_session(name, path)
 
-    def switch_agent(self, agent_name: Optional[str] = None):
-        """Switch to a different agent"""
+    def start_in_session(self, name: str) -> bool:
+        """Open a session by name, creating it if needed. False on failure."""
+        if name == self.session_name:
+            return True
+        exists = name == sessions.DEFAULT_SESSION or name in sessions.list_sessions()
+        self.handle_session_command(f"{'switch' if exists else 'new'} {name}")
+        return self.session_name == name
+
+    def answer_once(self, prompt: str, piped: str = "") -> str:
+        """Answer one message for a script: complete text, or an exception.
+
+        `piped` is text the prompt is about, such as a file.
+        """
+        text = "\n\n".join(part for part in (prompt, piped) if part)
+        if self.agent_manager.current_agent_type is AgentType.TASK_EXECUTOR and self.agent:
+            # Its planner mixes progress into the answer and turns failures
+            # into text; a script needs neither.
+            answer = self.agent.execute_task(text, use_planning=False)
+        elif isinstance(self.agent, TranscriptAnalyzer) and prompt and piped:
+            # It treats a whole message as transcript, and is told not to follow
+            # what a transcript says, so the prompt must not be part of it.
+            answer = self.agent.answer_about(prompt, piped)
+        else:
+            answer = self.agent_manager.dispatch(text)
+        if not answer.strip():
+            raise RuntimeError("the model returned an empty answer")
+        if _NO_ANSWER.fullmatch(answer.strip()):
+            raise RuntimeError(answer.strip().strip("[]"))
+        return answer
+
+    def switch_agent(self, agent_name: Optional[str] = None) -> bool:
+        """Switch to a different agent. Returns True if the switch happened."""
         if not agent_name:
             # Show current agent and prompt for selection
             current_info = self.agent_manager.get_agent_info(self.agent_manager.current_agent_type)
@@ -610,7 +653,7 @@ Type your message or try these commands:
         if not agent_type:
             self.console.print(f"[red]Unknown agent:[/red] {escape(agent_name)}")
             self.console.print("Use [cyan]/agents[/cyan] to see available agents")
-            return
+            return False
 
         self._follow_diverted_session()
 
@@ -639,6 +682,7 @@ Type your message or try these commands:
             agent_info = self.agent_manager.get_agent_info(agent_type)
             self.console.print(f"\n[green]✓ Switched to:[/green] {agent_info['name']}")
             self.console.print(f"[dim]{agent_info['description']}[/dim]\n")
+            return True
 
         except Exception as e:
             self.console.print(f"[red]Error switching agent:[/red] {escape(str(e))}")
@@ -648,6 +692,7 @@ Type your message or try these commands:
             if previous_type is not None:
                 self.agent_manager.set_current_agent(previous_type, chat_engine=self.chat_engine)
                 self.agent = self.agent_manager.get_current_agent()
+            return False
 
     def handle_command(self, command: str) -> bool:
         """Handle special commands. Returns True if should continue, False to exit"""
@@ -822,9 +867,62 @@ def _configure_logging(settings: Settings, console: Console) -> None:
         console.print(f"[yellow]Warning:[/yellow] continuing without a log file: {escape(str(e))}")
 
 
-def main():
-    """Main entry point"""
-    console = Console()
+def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    """Parse the command line; args.piped is the text piped in along with a prompt"""
+    parser = argparse.ArgumentParser(
+        prog="python -m ChatSystem",
+        description="Chat with tool-calling agents. Starts an interactive chat unless --prompt is given.",
+        epilog="Example: git diff | python -m ChatSystem -p 'Review this change'",
+    )
+    parser.add_argument("-p", "--prompt", metavar="TEXT",
+                        help="answer TEXT (plus any piped input), print only the answer and exit; "
+                             "not saved unless --session is given")
+    parser.add_argument("-s", "--session", metavar="NAME",
+                        help="use this named session, creating it if needed "
+                             "('default' is the main history)")
+    parser.add_argument("-a", "--agent", metavar="NAME",
+                        help="use this agent: executor, analyzer, futurist or teacher")
+    args = parser.parse_args(argv)
+
+    if args.prompt is not None:
+        args.prompt = args.prompt.strip()
+        args.piped = _piped_input()
+        if not args.prompt and not args.piped:
+            parser.error("--prompt is empty and nothing was piped in")
+    return args
+
+
+def _piped_input() -> str:
+    """Text piped or redirected into the process; empty for anything else."""
+    try:
+        mode = os.fstat(sys.stdin.fileno()).st_mode
+        if stat.S_ISFIFO(mode) or stat.S_ISREG(mode):
+            return sys.stdin.buffer.read().decode("utf-8", errors="replace").strip()
+    except (AttributeError, OSError, ValueError):
+        pass  # no usable stdin
+    return ""
+
+
+def _open_cli(settings: Settings, args: argparse.Namespace) -> ChatCLI:
+    """Build the CLI and apply --session / --agent.
+
+    A flag that cannot be honored ends the program (the reason is already
+    printed): going on would, for one, write to the wrong history.
+    """
+    cli = ChatCLI(settings=settings, save_history=args.prompt is None or bool(args.session))
+    if args.session and not cli.start_in_session(args.session):
+        sys.exit(1)
+    if args.agent and not cli.switch_agent(args.agent):
+        sys.exit(1)
+    return cli
+
+
+def main(argv: Sequence[str] = ()):
+    """Main entry point; `argv` holds the command-line options, if any"""
+    args = _parse_args(argv)
+    one_shot = args.prompt is not None
+    # In one-shot mode stdout carries the answer and nothing else
+    console = Console(stderr=one_shot)
 
     # An unset key surfaces as a pydantic ValidationError; an empty or
     # placeholder key passes validation but fails deep in the OpenAI SDK. Catch
@@ -849,9 +947,15 @@ def main():
 
     try:
         _configure_logging(settings, console)
-        cli = ChatCLI(settings=settings)
-        cli.run()
+        if one_shot:
+            with contextlib.redirect_stdout(sys.stderr):
+                answer = _open_cli(settings, args).answer_once(args.prompt, args.piped)
+            print(answer)
+        else:
+            _open_cli(settings, args).run()
     except KeyboardInterrupt:
+        if one_shot:
+            sys.exit(130)
         print("\n\nGoodbye! 👋\n")
         sys.exit(0)
     except Exception as e:
@@ -860,4 +964,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])
