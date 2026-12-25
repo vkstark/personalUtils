@@ -43,7 +43,14 @@ print(analysis)
 # Quick summary (faster)
 summary = analyzer.quick_summary(transcript_text)
 print(summary["summary"])
+
+# Ask about what was analyzed
+answer = analyzer.follow_up("Expand on step 3 of the action pathway")
 ```
+
+In the CLI, just type the follow-up. After an analysis, a single line of up to 300 characters is
+answered as part of the conversation; so is a one-line question at any time. Longer or multi-line text,
+and a line starting with a speaker name or a timestamp, is analyzed as a new transcript.
 
 ### Example Output Structure
 

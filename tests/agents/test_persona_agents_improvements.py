@@ -13,6 +13,7 @@ import pytest
 from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings, get_settings
 from ChatSystem.core.conversation import ConversationManager
+from agents.agent_manager import AgentManager, AgentType
 from agents.framework_teacher.teacher import FrameworkTeacher
 from agents.persona import PERSONA_MARKER_PREFIX
 from agents.task_executor.executor import AgentExecutor
@@ -145,6 +146,67 @@ class TestSettings:
     def test_given_engine_supplies_the_settings(self, default_home):
         engine = _engine()
         assert FrameworkTeacher(chat_engine=engine).settings is engine.settings
+
+
+class TestAnalyzerFollowUps:
+    @staticmethod
+    def _cli_session():
+        """The analyzer as the CLI runs it: every message goes to dispatch()."""
+        engine = _engine()
+        manager = AgentManager(settings=engine.settings)
+        manager.set_current_agent(AgentType.TRANSCRIPT_ANALYZER, chat_engine=engine)
+        return manager, engine.client
+
+    @pytest.mark.parametrize("message", [
+        "Expand on step 3",
+        "Rewrite step 3: make it cheaper",
+        "3 more examples of the second lesson",
+        "Which framework matters most?",
+    ])
+    def test_message_after_an_analysis_is_sent_as_written(self, message):
+        manager, client = self._cli_session()
+        manager.dispatch(TRANSCRIPT)
+        manager.dispatch(message)
+        first, second = client.prompts()
+        assert TRANSCRIPT in first and "TRANSCRIPT START" in first
+        assert second == message
+
+    def test_opening_question_is_not_analyzed_as_a_transcript(self):
+        manager, client = self._cli_session()
+        manager.dispatch("What can you do?")
+        assert client.prompts() == ["What can you do?"]
+
+    @pytest.mark.parametrize("use_llm", [True, False], ids=["/summarize", "automatic"])
+    def test_follow_ups_still_work_after_the_conversation_is_summarized(self, use_llm):
+        manager, client = self._cli_session()
+        engine = manager.current_agent.chat_engine
+        engine.settings.stream_responses = False
+        manager.dispatch(TRANSCRIPT + "\nAnn: we skipped the tests again" * 40)
+        for _ in range(2):  # the second summary replaces the first
+            manager.dispatch("Tell me more")
+            manager.dispatch("Go on")
+            assert engine.conversation.summarize_conversation(
+                chat_engine=engine if use_llm else None, target_ratio=0.1)
+            assert not any(
+                m.role == "user" and "TRANSCRIPT START" in m.content
+                for m in engine.conversation.messages)
+
+        manager.dispatch("Expand on step 3")
+        assert client.prompts()[-1] == "Expand on step 3"
+
+    @pytest.mark.parametrize("transcript", [
+        "Bob: can you hear me?",
+        "Speaker 2: we should have tested it",
+        "[00:12] so what did we learn?",
+        "Ann: one\nBob: two?",
+        "we shipped late " * 30,
+    ])
+    def test_second_transcript_is_still_analyzed(self, transcript):
+        analyzer, client = _agent(TranscriptAnalyzer)
+        analyzer.analyze(TRANSCRIPT)
+        analyzer.follow_up("Go on")
+        analyzer.analyze(transcript)
+        assert f"START---\n{transcript}\n---" in client.prompts()[-1]
 
 
 if __name__ == "__main__":

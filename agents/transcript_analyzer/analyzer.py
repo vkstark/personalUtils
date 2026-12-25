@@ -5,10 +5,22 @@ This agent specializes in deep analysis of transcripts to extract actionable int
 business value, mental models, and strategic frameworks.
 """
 
+import re
 from typing import Optional, Dict, Any
 from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings
+from ChatSystem.core.conversation import SUMMARY_MESSAGE_PREFIX
 from ..persona_agent import PersonaAgent
+
+# Opening lines of the requests that carry a transcript. They also show, in a
+# reloaded history, that a transcript has already been analyzed.
+_ANALYSIS_REQUEST = "Please analyze the following transcript using your comprehensive framework:"
+_SUMMARY_REQUEST = "Provide a QUICK summary of this transcript with:"
+
+# "Ann: ", "Speaker 1: ", "[00:12] " or "00:00:12.5 " at the start of a line
+_TRANSCRIPT_LINE = re.compile(r"\[?\d+:\d\d|(?:[A-Z0-9][\w.'-]*\s?){1,3}:\s")
+
+_MAX_FOLLOW_UP_CHARS = 300
 
 
 class TranscriptAnalyzer(PersonaAgent):
@@ -383,13 +395,21 @@ Begin every analysis by carefully reading the transcript multiple times, then pr
         LLM with instructions to follow the detailed analysis framework defined
         in the system persona.
 
+        The CLI sends every message here, so conversation about an analysis is
+        passed to `follow_up()` instead: a single line that is a question, or
+        any short single line once a transcript has been analyzed, unless it
+        starts like a transcript (a speaker name or a timestamp).
+
         Args:
             transcript (str): The text of the transcript to be analyzed.
 
         Returns:
             str: A detailed analysis report in Markdown format.
         """
-        analysis_prompt = f"""Please analyze the following transcript using your comprehensive framework:
+        if self._is_follow_up(transcript):
+            return self.follow_up(transcript)
+
+        analysis_prompt = f"""{_ANALYSIS_REQUEST}
 
 ---TRANSCRIPT START---
 {transcript}
@@ -398,6 +418,41 @@ Begin every analysis by carefully reading the transcript multiple times, then pr
 Provide your complete analysis report following the structured format."""
 
         return self._ask(analysis_prompt, "reasoning")
+
+    def follow_up(self, message: str) -> str:
+        """
+        Sends a question or request about the transcripts already analyzed.
+
+        Args:
+            message (str): The question or request, sent to the LLM as written.
+
+        Returns:
+            str: The agent's answer.
+        """
+        return self._ask(message, "reasoning")
+
+    def _is_follow_up(self, text: str) -> bool:
+        """Whether the input is talk about an analysis rather than a transcript."""
+        text = text.strip()
+        if "\n" in text or len(text) > _MAX_FOLLOW_UP_CHARS or _TRANSCRIPT_LINE.match(text):
+            return False
+        return text.endswith("?") or self._has_analysis()
+
+    def _has_analysis(self) -> bool:
+        """
+        Whether a transcript was already analyzed in this conversation.
+
+        Summarizing replaces the original request with a summary message, so a
+        summarized conversation counts too.
+        """
+        markers = {
+            "user": (_ANALYSIS_REQUEST, _SUMMARY_REQUEST),
+            "system": (SUMMARY_MESSAGE_PREFIX,),
+        }
+        return any(
+            (m.content or "").startswith(markers.get(m.role, ()))
+            for m in self.chat_engine.conversation.messages
+        )
 
     def quick_summary(self, transcript: str) -> Dict[str, Any]:
         """
@@ -412,7 +467,7 @@ Provide your complete analysis report following the structured format."""
         Returns:
             Dict[str, Any]: A dictionary containing the summary.
         """
-        summary_prompt = f"""Provide a QUICK summary of this transcript with:
+        summary_prompt = f"""{_SUMMARY_REQUEST}
 1. Top 3 business values
 2. Top 3 skills demonstrated
 3. Top 3 actionable insights
