@@ -401,6 +401,14 @@ Type your message or try these commands:
         self._session_history = path
         self.console.print(f"\n[green]✓ Session:[/green] {name}")
 
+    def _follow_diverted_session(self):
+        """Adopt the session the conversation moved to when another terminal took its file."""
+        if self.conversation.auto_save:
+            self.conversation.settle_history_file()
+        if self.conversation.diverted_session:
+            self.session_name = self.conversation.diverted_session
+            self._session_history = str(self.conversation.history_file)
+
     def display_sessions(self):
         """Show the active session and all saved sessions"""
         table = Table(title="Sessions", show_header=True)
@@ -428,6 +436,7 @@ Type your message or try these commands:
 
     def handle_session_command(self, arg: Optional[str]):
         """Handle /session subcommands: list (default), new, switch, delete"""
+        self._follow_diverted_session()
         parts = arg.split(maxsplit=1) if arg else []
         sub = parts[0].lower() if parts else "list"
         name = parts[1].strip() if len(parts) > 1 else None
@@ -520,6 +529,8 @@ Type your message or try these commands:
             self.console.print(f"[red]Unknown agent:[/red] {agent_name}")
             self.console.print("Use [cyan]/agents[/cyan] to see available agents")
             return
+
+        self._follow_diverted_session()
 
         # Switch agent
         try:

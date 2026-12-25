@@ -9,6 +9,7 @@ refers to the legacy ~/.chatsystem_history.json and never maps to a file here.
 """
 
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import List
 
@@ -33,6 +34,13 @@ def session_path(name: str) -> Path:
     """Return the history-file path for a named session (validates the name)."""
     validate_name(name)
     return SESSIONS_DIR / f"{name}.json"
+
+
+def unused_session_path(base: str) -> Path:
+    """Return the path for a new session named after `base` plus a timestamp."""
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", base).strip("_")[:41]  # 64 with the stamp
+    return session_path(f"{stem}-{stamp}")
 
 
 def list_sessions() -> List[str]:

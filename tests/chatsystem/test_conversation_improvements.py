@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""
+Regression tests for conversation persistence, summarization, export and named
+sessions. Hermetic: stubbed OpenAI client, histories in tmp dirs.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from ChatSystem.core import chat_engine as ce
+from ChatSystem.core import sessions
+from ChatSystem.core.config import Settings
+from ChatSystem.core.conversation import ConversationManager
+from ChatSystem.interface.cli import ChatCLI
+
+
+def _conv(**kwargs):
+    kwargs.setdefault("auto_save", False)
+    return ConversationManager(model="gpt-4o", **kwargs)
+
+
+def _saved(path):
+    return [m["content"] for m in json.loads(path.read_text())["messages"] if m["role"] != "system"]
+
+
+@pytest.fixture
+def sessions_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", tmp_path / "sessions")
+    return tmp_path / "sessions"
+
+
+@pytest.fixture
+def cli(tmp_path, sessions_dir, monkeypatch):
+    """The real CLI on tmp-dir histories, with no API client behind it."""
+    monkeypatch.setattr(ce, "OpenAI", MagicMock())
+    ce.ChatEngine.clear_client_cache()
+    yield ChatCLI(settings=Settings(
+        openai_api_key="test-key-conv", history_file=str(tmp_path / "default.json")
+    ))
+    ce.ChatEngine.clear_client_cache()
+
+
+_OTHER_TERMINAL = """
+import json, sys
+from pathlib import Path
+from ChatSystem.core import conversation, sessions
+conversation._fallback_encoding = conversation._ApproximateEncoding()  # no download
+sessions.SESSIONS_DIR = Path(sys.argv[2])
+conv = conversation.ConversationManager(history_file=sys.argv[1])
+print("@" + str(conv.history_file), flush=True)
+for line in sys.stdin:
+    conv.add_message(role="user", content=json.loads(line))
+    print("@" + str(conv.history_file), flush=True)
+"""
+
+
+@pytest.fixture
+def other_terminal(sessions_dir):
+    """Open a history file in a second, real process; returns its add-a-message function."""
+    children = []
+
+    def start(path):
+        child = subprocess.Popen(
+            [sys.executable, "-c", _OTHER_TERMINAL, str(path), str(sessions_dir)],
+            cwd=str(Path(__file__).resolve().parents[2]),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True,
+        )
+        children.append(child)
+
+        def saved_to():
+            for line in child.stdout:
+                if line.startswith("@"):
+                    return Path(line[1:].rstrip("\n"))
+            raise AssertionError("the other terminal died")
+
+        def say(text):
+            child.stdin.write(json.dumps(text) + "\n")
+            child.stdin.flush()
+            return saved_to()
+
+        saved_to()  # wait until it has loaded the history
+        return say
+
+    yield start
+    for child in children:
+        child.stdin.close()
+        child.wait(timeout=30)
+        child.stdout.close()
+
+
+class TestTwoTerminals:
+    """The same history open in two processes: neither may erase the other's turns."""
+
+    def test_second_writer_continues_in_its_own_session(self, tmp_path, other_terminal, capsys):
+        path = tmp_path / "hist.json"
+        here = _conv(auto_save=True, history_file=str(path))
+        here.add_message(role="user", content="shared")
+        say_there = other_terminal(path)
+
+        assert say_there("from there") == path
+        here.add_message(role="user", content="from here")
+        assert say_there("more from there") == path
+        here.add_message(role="user", content="more from here")
+
+        assert _saved(path) == ["shared", "from there", "more from there"]
+        assert here.history_file == sessions.session_path(here.diverted_session)
+        assert sessions.list_sessions() == [here.diverted_session]
+        assert _saved(here.history_file) == ["shared", "from here", "more from here"]
+        assert capsys.readouterr().out.count("changed by another ChatSystem") == 1
+
+    def test_the_other_process_is_diverted_too(self, tmp_path, other_terminal):
+        path = tmp_path / "hist.json"
+        here = _conv(auto_save=True, history_file=str(path))
+        say_there = other_terminal(path)
+
+        here.add_message(role="user", content="from here")
+        there = say_there("from there")
+
+        assert there != path and _saved(there) == ["from there"]
+        assert _saved(path) == ["from here"]
+
+    def test_history_created_by_the_other_process_is_respected(self, tmp_path, other_terminal):
+        path = tmp_path / "hist.json"
+        here = _conv(auto_save=True, history_file=str(path))
+        path.unlink()
+        say_there = other_terminal(path)
+        say_there("from there")
+
+        here.add_message(role="user", content="from here")
+
+        assert _saved(path) == ["from there"]
+        assert _saved(here.history_file) == ["from here"]
+
+    def test_long_session_name_stays_a_valid_session(self, sessions_dir, other_terminal):
+        path = sessions.session_path("n" * 64)
+        here = _conv(auto_save=True, history_file=str(path))
+        other_terminal(path)("from there")
+
+        here.add_message(role="user", content="from here")
+
+        reopened = _conv(
+            auto_save=True, history_file=str(sessions.session_path(here.diverted_session))
+        )
+        assert reopened.messages[-1].content == "from here"
+
+
+class TestOneProcess:
+    """/agent and /session put a second manager on the file; that is not another terminal."""
+
+    def test_managers_in_one_process_do_not_divert(self, tmp_path, sessions_dir, capsys):
+        path = tmp_path / "hist.json"
+        old = _conv(auto_save=True, history_file=str(path))
+        old.add_message(role="user", content="one")
+        new = _conv(auto_save=True, history_file=str(path))
+        new.add_message(role="system", content="persona of an agent that failed to start")
+
+        old.add_message(role="user", content="two")
+
+        assert old.history_file == path and old.diverted_session is None
+        assert _saved(path) == ["one", "two"]
+        assert "another ChatSystem" not in capsys.readouterr().out
+
+    def test_stale_manager_still_respects_the_other_process(self, tmp_path, other_terminal):
+        """A sibling that loaded the other terminal's turns does not vouch for this one."""
+        path = tmp_path / "hist.json"
+        old = _conv(auto_save=True, history_file=str(path))
+        other_terminal(path)("from there")
+        new = _conv(auto_save=True, history_file=str(path))
+        new.add_message(role="user", content="follow-up")
+
+        old.add_message(role="user", content="from here")
+
+        assert _saved(path) == ["from there", "follow-up"]
+        assert _saved(old.history_file) == ["from here"]
+
+
+class TestCliAfterDivert:
+    def _say(self, cli, text):
+        cli.conversation.add_message(role="user", content=text)
+
+    def _turns(self, cli):
+        return [m.content for m in cli.conversation.messages if m.role == "user"]
+
+    def test_agent_switch_stays_in_the_diverted_conversation(self, cli, other_terminal):
+        default = cli.conversation.history_file
+        self._say(cli, "A1")
+        say_there = other_terminal(default)
+        say_there("B1")
+        self._say(cli, "A2")
+
+        cli.switch_agent("futurist")
+        self._say(cli, "A3")
+
+        assert self._turns(cli) == ["A1", "A2", "A3"]
+        assert say_there("B2") == default
+        self._say(cli, "A4")
+        assert _saved(default) == ["A1", "B1", "B2"]
+
+    def test_agent_switch_before_the_next_save_does_not_load_the_other_terminal(
+        self, cli, other_terminal
+    ):
+        default = cli.conversation.history_file
+        self._say(cli, "A1")
+        other_terminal(default)("B1")
+
+        cli.switch_agent("futurist")
+
+        assert self._turns(cli) == ["A1"]
+        assert _saved(default) == ["A1", "B1"]
+
+    def test_session_commands_know_the_new_session(self, cli, other_terminal, capsys, monkeypatch):
+        cli.handle_session_command("new work")
+        self._say(cli, "A1")
+        other_terminal(cli.conversation.history_file)("B1")
+        self._say(cli, "A2")
+        capsys.readouterr()
+
+        cli.handle_session_command("list")
+        mine = cli.session_name
+        assert mine.startswith("work-")
+        assert "* work-" in capsys.readouterr().out
+
+        monkeypatch.setattr("ChatSystem.interface.cli.Confirm.ask", lambda *a, **k: True)
+        cli.handle_session_command(f"delete {mine}")
+        assert mine in sessions.list_sessions()
+
+        cli.handle_session_command("switch work")
+        assert self._turns(cli) == ["A1", "B1"]
+        cli.handle_session_command(f"switch {mine}")
+        assert self._turns(cli) == ["A1", "A2"]
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

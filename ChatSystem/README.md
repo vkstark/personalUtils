@@ -358,6 +358,11 @@ ModuleNotFoundError: No module named 'openai'
 ```
 **Solution**: Run `pip install -r requirements.txt`
 
+### "was changed by another ChatSystem"
+The same conversation is open in two terminals. Whichever saves second continues in a new
+session, named in the warning, so neither overwrites the other. Both stay available through
+`/session switch`.
+
 ### Context Window Full
 Older messages are summarized automatically once usage passes `summarize_threshold`
 (85% by default). Use `/summarize` to do it sooner, or `/clear` to start over.
