@@ -13,6 +13,7 @@ import pytest
 
 from ChatSystem.tools import tool_executor
 from ChatSystem.tools.tool_executor import ToolExecutor
+from ChatSystem.tools.tool_registry import ToolRegistry
 from ChatSystem.tools.tool_result import ToolStatus
 from tools.TodoExtractor.todo_extractor import TodoExtractor
 
@@ -239,3 +240,23 @@ class TestModelSeesWhatTheToolPrinted:
         assert seen["success"] is True
         assert "Total Items: 1" in seen["result"]
         assert "Could not read src/b.py" in seen["warnings"]
+
+
+class TestDisabledTools:
+    """tools.enabled must decide what can run, not only what is advertised."""
+
+    def test_engine_callable_refuses_a_disabled_tool(self, tmp_path):
+        (tmp_path / "a.py").write_text("# TODO: x\n")
+        run = ToolRegistry(enabled_tools=["CodeWhisper"]).get_tool_executor()
+        result = run("extract_todos", {"path": str(tmp_path)})
+        assert result.status == ToolStatus.ERROR
+        assert "disabled" in result.error_message
+        assert run("analyze_python_code", {"path": str(tmp_path)}).status == ToolStatus.SUCCESS
+
+    def test_empty_list_disables_everything(self, tmp_path):
+        registry = ToolRegistry(enabled_tools=[])
+        assert registry.execute_tool("extract_todos", {"path": str(tmp_path)}).status == ToolStatus.ERROR
+
+    def test_misspelt_name_is_reported(self):
+        with pytest.warns(UserWarning, match="Codewhisper.*CodeWhisper"):
+            ToolRegistry(enabled_tools=["Codewhisper", "FileDiff"])
