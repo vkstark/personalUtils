@@ -38,16 +38,16 @@ class PersonaAgent:
 
         Args:
             chat_engine (Optional[ChatEngine], optional): The chat engine for
-                LLM interactions. If None, a new one is created. Defaults to None.
+                LLM interactions. If None, one is created from `settings`.
             settings (Optional[Settings], optional): Application settings. If
-                None, default settings are loaded. Defaults to None.
+                None, those of `chat_engine` are used, or else the defaults.
             max_iterations (int, optional): The maximum number of iterations.
                 Defaults to 3.
             model (Optional[str], optional): Model for every request. If None,
                 the configured model for the kind of request is used.
         """
-        self.chat_engine = chat_engine or ChatEngine()
-        self.settings = settings or get_settings()
+        self.settings = settings or getattr(chat_engine, "settings", None) or get_settings()
+        self.chat_engine = chat_engine or ChatEngine(settings=self.settings)
         self.max_iterations = max_iterations
         self.model = model
 

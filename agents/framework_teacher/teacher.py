@@ -502,9 +502,9 @@ You are a FRAMEWORK ENGINE that manufactures better thinkers.
 
         Args:
             chat_engine (Optional[ChatEngine], optional): The chat engine for
-                LLM interactions. If None, a new one is created. Defaults to None.
+                LLM interactions. If None, one is created from `settings`.
             settings (Optional[Settings], optional): Application settings. If
-                None, default settings are loaded. Defaults to None.
+                None, those of `chat_engine` are used, or else the defaults.
             max_iterations (int, optional): The maximum number of iterations.
                 Defaults to 3.
         """

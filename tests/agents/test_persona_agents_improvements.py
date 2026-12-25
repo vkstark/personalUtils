@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from ChatSystem.core.chat_engine import ChatEngine
-from ChatSystem.core.config import Settings
+from ChatSystem.core.config import Settings, get_settings
 from ChatSystem.core.conversation import ConversationManager
 from agents.framework_teacher.teacher import FrameworkTeacher
 from agents.persona import PERSONA_MARKER_PREFIX
@@ -120,6 +120,31 @@ class TestPersonaIsolation:
         teacher.chat_engine.conversation.clear_history(keep_system=False)
         teacher.teach("focus")
         assert client.personas() == [["[Agent Persona: framework_teacher]"]]
+
+
+class TestSettings:
+    @pytest.fixture
+    def default_home(self, tmp_path, monkeypatch):
+        """Default settings that resolve inside tmp_path, not the real home."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.setenv("OPENAI_API_KEY", "default-key")
+        get_settings.cache_clear()
+        yield tmp_path
+        get_settings.cache_clear()
+
+    @pytest.mark.parametrize("cls", [TranscriptAnalyzer, TrillionaireFuturist, FrameworkTeacher])
+    def test_api_key_and_history_file_come_from_the_given_settings(self, cls, default_home):
+        history = default_home / "work.json"
+        agent = cls(settings=Settings(openai_api_key="work-key", history_file=str(history)))
+
+        assert agent.chat_engine.client.api_key == "work-key"
+        assert history.exists()
+        assert not (default_home / ".chatsystem_history.json").exists()
+
+    def test_given_engine_supplies_the_settings(self, default_home):
+        engine = _engine()
+        assert FrameworkTeacher(chat_engine=engine).settings is engine.settings
 
 
 if __name__ == "__main__":
