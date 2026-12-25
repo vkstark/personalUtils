@@ -27,10 +27,18 @@ if TYPE_CHECKING:
 # (summarize_conversation); merging matches on this prefix.
 SUMMARY_MESSAGE_PREFIX = "[Conversation Summary -"
 
-# Cap on the summary text emitted by either summarize path. Rolling summaries
+# Cap on the summary text written by the model. Rolling summaries
 # fold prior summaries into each new one, so without a bound the single
 # summary message could grow without limit across repeated summarizations.
 MAX_SUMMARY_CHARS = 2000
+
+# An automatic (non-LLM) summary keeps the model's last written summary whole and
+# adds its own notes below this line. The notes have their own, smaller cap.
+_NOTES_HEADER = "--- Messages compressed automatically, newest first ---"
+MAX_NOTES_CHARS = 1000
+
+# Reads the running message count back out of a prior summary's header
+_SUMMARY_COUNT_RE = re.compile(re.escape(SUMMARY_MESSAGE_PREFIX) + r" (\d+) messages")
 
 
 class _ApproximateEncoding:
@@ -972,10 +980,16 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
             # Create structural summary without LLM
             summary_text = self._structural_summarize(messages_to_summarize)
 
+        # Count the messages earlier rounds folded in, not their summary itself
+        compressed = len(messages_to_summarize) - len(prior_summaries)
+        for m in prior_summaries:
+            match = _SUMMARY_COUNT_RE.match(m.content or "")
+            compressed += int(match.group(1)) if match else 0
+
         # Create summary message (the sole place the summary header is generated)
         summary_message = Message(
             role="system",
-            content=f"{SUMMARY_MESSAGE_PREFIX} {len(messages_to_summarize)} messages compressed]\n{summary_text}"
+            content=f"{SUMMARY_MESSAGE_PREFIX} {compressed} messages compressed]\n{summary_text}"
         )
 
         # Commit only if strictly smaller: LLM/structural output can be larger
@@ -1045,7 +1059,7 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
 
 {chr(10).join(conversation_text)}
 
-Provide a concise summary in 3-5 paragraphs that captures:
+Provide a concise summary in 3-5 short paragraphs (at most {MAX_SUMMARY_CHARS} characters) that captures:
 1. Main topics discussed
 2. Key decisions or conclusions
 3. Important facts or data mentioned
@@ -1064,7 +1078,11 @@ Provide a concise summary in 3-5 paragraphs that captures:
         finally:
             chat_engine.tools = tools
 
-        return response[:MAX_SUMMARY_CHARS]
+        if len(response) > MAX_SUMMARY_CHARS:
+            # Cut the middle: the prompt asks for ongoing tasks at the end
+            half = (MAX_SUMMARY_CHARS - 5) // 2
+            response = f"{response[:half]}\n...\n{response[-half:]}"
+        return response
 
     def _structural_summarize(self, messages: List[Message]) -> str:
         """
@@ -1076,6 +1094,10 @@ Provide a concise summary in 3-5 paragraphs that captures:
         Returns:
             Summary text
         """
+        # The only system messages passed in are prior rolling summaries
+        prior_summaries = [m for m in messages if m.role == "system"]
+        messages = [m for m in messages if m.role != "system"]
+
         summary_lines = []
         summary_lines.append(f"Summarized {len(messages)} messages:")
 
@@ -1098,7 +1120,19 @@ Provide a concise summary in 3-5 paragraphs that captures:
             if last_msg.content:
                 summary_lines.append(f"Last message: {last_msg.content[:200]}...")
 
-        return "\n".join(summary_lines)[:MAX_SUMMARY_CHARS]
+        # Keep what the model wrote untouched, and earlier notes below the new
+        # ones, so that running out of room drops the oldest notes first.
+        written = []
+        for prior in prior_summaries:
+            body = (prior.content or "").partition("\n")[2]
+            text, _, notes = body.partition(_NOTES_HEADER)
+            if text.strip():
+                written.append(text.strip())
+            if notes.strip():
+                summary_lines.append(f"\n{notes.strip()}")
+
+        notes = "\n".join(summary_lines)[:MAX_NOTES_CHARS]
+        return "\n\n".join(written + [f"{_NOTES_HEADER}\n{notes}"])
 
     def auto_summarize_if_needed(self, chat_engine: Optional['ChatEngine'] = None, threshold: float = 0.85) -> bool:
         """
