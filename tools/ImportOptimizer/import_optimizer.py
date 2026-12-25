@@ -11,6 +11,7 @@ import os
 import sys
 import argparse
 import ast
+import pkgutil
 import re
 from pathlib import Path
 from typing import Dict, Iterator, List, Set, Tuple, Optional
@@ -37,6 +38,50 @@ _NOQA = re.compile(r'#\s*noqa(?!\s*:)|#\s*noqa\s*:[^#]*\bF401\b', re.IGNORECASE)
 
 # Modules whose subscripts hold types, so strings inside them are annotations
 _TYPING_MODULES = {'typing', 'typing_extensions', 'collections.abc'}
+
+
+# Files that mark the top of a project
+_PROJECT_MARKERS = ('.git', 'pyproject.toml', 'setup.py', 'setup.cfg')
+
+
+def _stdlib_modules() -> Set[str]:
+    """Names of all top-level standard library modules"""
+    names = getattr(sys, 'stdlib_module_names', None)
+    if names is None:  # Python 3.9: read them off the installation
+        stdlib_dir = os.path.dirname(os.__file__)
+        names = set(sys.builtin_module_names)
+        names.update(module.name for module in pkgutil.iter_modules(
+            [stdlib_dir, os.path.join(stdlib_dir, 'lib-dynload')]))
+    return set(names)
+
+
+def _movable_imports(tree: ast.Module) -> Set[ast.stmt]:
+    """The import statements that can be reordered without changing the program
+
+    These are the ones at the very top, with nothing but docstrings between
+    them. Any other statement may set up something a later import needs
+    (sys.path, an environment variable, a name in this package), so it and all
+    that follows stay put. So does everything from the first import whose order
+    matters: a star import, or one that rebinds a name imported before.
+    """
+    movable: Set[ast.stmt] = set()
+    sources: Dict[str, Tuple[str, str]] = {}  # bound name -> what it refers to
+    for node in tree.body:
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            continue
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            break
+        for alias in node.names:
+            if isinstance(node, ast.ImportFrom):
+                name = alias.asname or alias.name
+                source = ('.' * node.level + (node.module or ''), alias.name)
+            else:  # `import a.b` binds a; `import a.b as c` binds a.b
+                name = alias.asname or alias.name.split('.')[0]
+                source = (alias.name if alias.asname else name, '')
+            if name == '*' or sources.setdefault(name, source) != source:
+                return movable
+        movable.add(node)
+    return movable
 
 
 def _terminal_name(node: ast.AST) -> str:
@@ -147,6 +192,8 @@ class ImportAnalyzer:
         typing_names = {'list', 'dict', 'tuple', 'set', 'frozenset', 'type'}
         source_lines = source.split('\n')
 
+        movable = _movable_imports(tree)
+
         # Collect imports
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -159,11 +206,14 @@ class ImportAnalyzer:
                         # `import a.b` binds `a`; `import a.b as c` binds `c`
                         'binding': alias.asname or alias.name.split('.')[0],
                         'keep': noqa or alias.asname == alias.name,
+                        'imported': alias.name,
+                        'alias': alias.asname,
+                        'movable': node in movable,
                         'line': node.lineno
                     })
 
             elif isinstance(node, ast.ImportFrom):
-                module = node.module or ''
+                module = '.' * node.level + (node.module or '')
                 noqa = self._has_noqa(node, source_lines)
                 if module in _TYPING_MODULES:
                     typing_names.update(alias.asname or alias.name for alias in node.names)
@@ -178,6 +228,8 @@ class ImportAnalyzer:
                         # `import x as x` is the explicit re-export spelling
                         'keep': (noqa or module == '__future__'
                                  or alias.asname == alias.name),
+                        'alias': alias.asname,
+                        'movable': node in movable,
                         'line': node.lineno
                     })
 
@@ -244,37 +296,92 @@ class ImportAnalyzer:
 
         return results
 
-    def organize_imports(self, filepath: str) -> Tuple[List[str], List[str], List[str]]:
-        """Organize imports into stdlib, third-party, and local"""
+    def organize_imports(self, filepath: str) -> Tuple[List[Dict], List[Dict], List[Dict]]:
+        """Organize the leading imports into stdlib, third-party, and local"""
         analysis = self.analyze_file(filepath)
 
         if 'error' in analysis:
             return [], [], []
 
-        stdlib = []
-        third_party = []
-        local = []
+        return self.group_imports(analysis['imports'], filepath)
 
-        # Common stdlib modules (simplified list)
-        STDLIB_MODULES = {
-            'os', 'sys', 're', 'json', 'time', 'datetime', 'collections',
-            'itertools', 'functools', 'pathlib', 'typing', 'io', 'math',
-            'random', 'string', 'copy', 'pickle', 'subprocess', 'shutil',
-            'glob', 'fnmatch', 'argparse', 'logging', 'unittest', 'csv',
-            'xml', 'html', 'http', 'urllib', 'hashlib', 'base64', 'tempfile'
-        }
+    def group_imports(self, imports: List[Dict], filepath: str
+                      ) -> Tuple[List[Dict], List[Dict], List[Dict]]:
+        """Split analyze_file() imports into stdlib, third-party, and local.
 
-        for imp in analysis['imports']:
+        Imports that must stay where they are (see 'movable') are left out.
+        """
+        stdlib: List[Dict] = []
+        third_party: List[Dict] = []
+        local: List[Dict] = []
+        stdlib_modules = _stdlib_modules()
+        source_dirs = self._source_dirs(filepath)
+
+        for imp in imports:
+            if not imp['movable']:
+                continue
             module = imp['module'].split('.')[0]
 
-            if module in STDLIB_MODULES:
+            if imp['module'].startswith('.'):
+                local.append(imp)
+            elif module in stdlib_modules:
                 stdlib.append(imp)
-            elif module.startswith('.'):
+            elif any(self._defines_module(folder, module) for folder in source_dirs):
                 local.append(imp)
             else:
                 third_party.append(imp)
 
         return stdlib, third_party, local
+
+    @staticmethod
+    def _source_dirs(filepath: str) -> List[Path]:
+        """Directories the file's own project may import from: the file's
+        directory and those above it, up to the project root"""
+        folder = Path(filepath).resolve().parent
+        folders = [folder]
+        for candidate in (folder, *folder.parents):
+            if candidate not in folders:
+                folders.append(candidate)
+            if any((candidate / marker).exists() for marker in _PROJECT_MARKERS):
+                return [*folders, candidate / 'src']
+        return [folder]
+
+    @staticmethod
+    def _defines_module(folder: Path, module: str) -> bool:
+        """True if `import module` could be satisfied from this directory"""
+        package = folder / module
+        return (folder / f'{module}.py').is_file() or (
+            package.is_dir() and any(package.glob('*.py')))
+
+    @staticmethod
+    def format_imports(imports: List[Dict]) -> List[str]:
+        """Render imports as sorted statements, one per module, no duplicates"""
+        plain = set()
+        stars = set()
+        names_by_module: Dict[str, Set[str]] = {}
+        for imp in imports:
+            name = imp['imported']
+            if imp['alias']:
+                name += f" as {imp['alias']}"
+            if imp['type'] == 'import':
+                plain.add(f"import {name}")
+            elif name == '*':
+                stars.add(imp['module'])
+            else:
+                names_by_module.setdefault(imp['module'], set()).add(name)
+
+        lines = sorted(plain, key=str.lower)
+        for module in sorted(stars | set(names_by_module), key=str.lower):
+            if module in stars:
+                lines.append(f"from {module} import *")
+            if module in names_by_module:
+                names = sorted(names_by_module[module], key=str.lower)
+                line = f"from {module} import {', '.join(names)}"
+                if len(line) > 79:
+                    line = '\n'.join([f"from {module} import (",
+                                      *(f"    {name}," for name in names), ")"])
+                lines.append(line)
+        return lines
 
 def main():
     """Main function"""
@@ -355,35 +462,31 @@ Examples:
                     print(analyzer._colorize("✓ No unused imports found", Colors.GREEN))
 
         elif args.command == 'organize':
-            stdlib, third_party, local = analyzer.organize_imports(args.file)
+            imports = analyzer.analyze_file(args.file).get('imports', [])
+            stdlib, third_party, local = analyzer.group_imports(imports, args.file)
+            future = [imp for imp in stdlib if imp['module'] == '__future__']
+            stdlib = [imp for imp in stdlib if imp['module'] != '__future__']
 
             print(f"\n{analyzer._colorize('Organized Imports:', Colors.BRIGHT_CYAN + Colors.BOLD)}\n")
 
-            if stdlib:
-                print(analyzer._colorize("# Standard library", Colors.GREEN))
-                for imp in sorted(stdlib, key=lambda x: x['module']):
-                    if imp['type'] == 'import':
-                        print(f"import {imp['module']}")
-                    else:
-                        print(f"from {imp['module']} import {imp['imported']}")
-                print()
+            for title, color, group in (
+                ("# Future (must stay first)", Colors.GREEN, future),
+                ("# Standard library", Colors.GREEN, stdlib),
+                ("# Third-party", Colors.YELLOW, third_party),
+                ("# Local", Colors.BLUE, local),
+            ):
+                if group:
+                    print(analyzer._colorize(title, color))
+                    print('\n'.join(analyzer.format_imports(group)))
+                    print()
 
-            if third_party:
-                print(analyzer._colorize("# Third-party", Colors.YELLOW))
-                for imp in sorted(third_party, key=lambda x: x['module']):
-                    if imp['type'] == 'import':
-                        print(f"import {imp['module']}")
-                    else:
-                        print(f"from {imp['module']} import {imp['imported']}")
-                print()
-
-            if local:
-                print(analyzer._colorize("# Local", Colors.BLUE))
-                for imp in sorted(local, key=lambda x: x['module']):
-                    if imp['type'] == 'import':
-                        print(f"import {imp['module']}")
-                    else:
-                        print(f"from {imp['module']} import {imp['imported']}")
+            fixed = [imp for imp in imports if not imp['movable']]
+            if fixed:
+                print(analyzer._colorize(
+                    "# Leave in place (moving these could change what the code does)",
+                    Colors.DIM))
+                for imp in sorted(fixed, key=lambda x: x['line']):
+                    print(f"#   line {imp['line']}: {analyzer.format_imports([imp])[0]}")
 
     except KeyboardInterrupt:
         print("\n\nCancelled by user", file=sys.stderr)
