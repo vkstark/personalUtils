@@ -135,12 +135,12 @@ class ToolAdapter:
                     },
                     "language": {
                         "type": "string",
-                        "description": "Programming language (for add/search)"
+                        "description": "Programming language (for add/search/list)"
                     },
                     "tags": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Tags for categorization"
+                        "description": "Tags to store (add) or to filter by (search/list)"
                     },
                     "query": {
                         "type": "string",
