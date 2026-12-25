@@ -872,17 +872,34 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
             if self._batch_save_count == 0 and self._needs_save:
                 self._save_history()
 
-    @staticmethod
-    def _keep_count_without_orphan_tools(other_messages: List['Message'], keep_recent_count: int) -> int:
-        """Grow keep_recent_count until the kept slice doesn't start on a tool msg.
-
-        Keeps an assistant(tool_calls) message together with its tool responses so
-        the post-summary history never leads with an orphaned role=="tool" message.
+    def _choose_keep_count(self, other_messages: List[Message], keep_fraction: float, fixed_tokens: int) -> int:
         """
-        total = len(other_messages)
-        while keep_recent_count < total and other_messages[-keep_recent_count].role == "tool":
-            keep_recent_count += 1
-        return keep_recent_count
+        How many of the newest messages summarization should keep verbatim.
+
+        Counts tokens rather than messages: one huge tool result among the recent
+        messages can hold most of the context by itself. The kept slice never
+        starts on a tool response, because the API rejects one without the
+        assistant(tool_calls) message that owns it.
+        """
+        budget = keep_fraction * self.count_tokens(other_messages)
+        keep = 0
+        for msg in reversed(other_messages):
+            budget -= msg.get_token_count(self.encoding)
+            if budget < 0:
+                break
+            keep += 1
+        while keep and other_messages[-keep].role == "tool":
+            keep -= 1
+        if keep:
+            return keep
+
+        # Even the newest message (with the tool call that owns it) is over
+        # budget. Keep it anyway, unless it cannot fit the window at all.
+        keep = 1
+        while keep < len(other_messages) and other_messages[-keep].role == "tool":
+            keep += 1
+        newest_tokens = self.count_tokens(other_messages[-keep:])
+        return keep if fixed_tokens + newest_tokens < self.max_tokens else 0
 
     def summarize_conversation(self, chat_engine: Optional['ChatEngine'] = None, target_ratio: float = 0.5) -> Optional[str]:
         """
@@ -898,8 +915,9 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
         Args:
             chat_engine: Optional ChatEngine to use for summarization.
                 If None, creates a summary without LLM (structural only).
-            target_ratio (float): Target ratio of original tokens to keep (0.0 to 1.0).
-                Default 0.5 means compress to ~50% of current size.
+            target_ratio (float): Share of the conversation's tokens to keep
+                verbatim (0.0 to 1.0), newest messages first; the rest is
+                summarized. Default 0.5 means compress to ~50% of current size.
 
         Returns:
             Optional[str]: The summary text that was created, or None if
@@ -923,25 +941,21 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
                 system_messages.append(m)
         other_messages = [m for m in self.messages if m.role != "system"]
 
-        if len(other_messages) < 5:
+        if len(other_messages) < 5 and self._total_tokens < self.max_tokens:
             # Too few messages to summarize meaningfully
             return None
 
-        # Determine split point. target_ratio is the fraction of recent messages
-        # to keep verbatim; the older remainder is compressed into a summary.
+        # Determine split point: the newest messages stay verbatim, the older
+        # remainder is compressed into a summary.
         keep_fraction = min(0.9, max(0.1, target_ratio))
-        keep_recent_count = max(3, int(len(other_messages) * keep_fraction))
-        keep_recent_count = min(keep_recent_count, len(other_messages) - 1)
-        # Never split an assistant(tool_calls) group from its tool responses: a
-        # kept history that starts with a role=="tool" message is rejected by the
-        # OpenAI API. Move the boundary back to include the owning assistant msg.
-        keep_recent_count = self._keep_count_without_orphan_tools(other_messages, keep_recent_count)
-        if keep_recent_count >= len(other_messages):
-            # The orphan-tools walk consumed the whole compression window —
-            # nothing left to summarize.
+        split = len(other_messages) - self._choose_keep_count(
+            other_messages, keep_fraction, self.count_tokens(system_messages)
+        )
+        if split <= 0:
+            # Nothing left to summarize
             return None
-        messages_to_summarize = prior_summaries + other_messages[:-keep_recent_count]
-        messages_to_keep = other_messages[-keep_recent_count:]
+        messages_to_summarize = prior_summaries + other_messages[:split]
+        messages_to_keep = other_messages[split:]
 
         if chat_engine:
             # Use LLM to create intelligent summary
