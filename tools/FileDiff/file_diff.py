@@ -13,6 +13,7 @@ import argparse
 import difflib
 import html
 import io
+from collections import Counter
 from typing import List, Tuple
 from enum import Enum
 import shutil
@@ -52,6 +53,39 @@ class Colors:
     BG_DARK_GREEN = '\033[102m'
 
 BOM = '\ufeff'  # byte order mark, decoded
+
+# Matching without difflib's autojunk heuristic compares every pair of equal lines,
+# repeatedly. Up to this many pairs the worst case stays within a few seconds.
+MAX_EXACT_PAIRS = 100_000
+
+class LineMatcher(difflib.SequenceMatcher):
+    """SequenceMatcher that copes with files repeating the same line many times.
+
+    For files of 200 lines and up, difflib ignores ("autojunk") every line that
+    makes up more than 1% of the file, and can then report nearly identical files
+    as entirely different. So match the common start and end of the files
+    directly, and use the heuristic on the rest only when it is too repetitive.
+    """
+
+    def get_matching_blocks(self):
+        a, b = self.a, self.b
+        shorter = min(len(a), len(b))
+        head = 0
+        while head < shorter and a[head] == b[head]:
+            head += 1
+        tail = 0
+        while tail < shorter - head and a[-1 - tail] == b[-1 - tail]:
+            tail += 1
+
+        a_rest, b_rest = a[head:len(a) - tail], b[head:len(b) - tail]
+        b_count = Counter(b_rest)
+        pairs = sum(n * b_count[line] for line, n in Counter(a_rest).items())
+        rest = difflib.SequenceMatcher(None, a_rest, b_rest, autojunk=pairs > MAX_EXACT_PAIRS)
+
+        blocks = [(0, 0, head)]
+        blocks += [(i + head, j + head, n) for i, j, n in rest.get_matching_blocks()]
+        blocks += [(len(a) - tail, len(b) - tail, tail)]
+        return [difflib.Match(*block) for block in blocks if block[2]] + [difflib.Match(len(a), len(b), 0)]
 
 class DiffMode(Enum):
     """Different diff display modes"""
@@ -188,7 +222,7 @@ class FileDiff:
 
     def _matcher(self, lines1: List[str], lines2: List[str]) -> difflib.SequenceMatcher:
         """Match the lines of both files, honoring the ignore options"""
-        return difflib.SequenceMatcher(
+        return LineMatcher(
             None,
             [self._normalize_line(line) for line in lines1],
             [self._normalize_line(line) for line in lines2]
