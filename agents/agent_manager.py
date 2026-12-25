@@ -222,8 +222,12 @@ class AgentManager:
         if chat_engine is not None:
             chat_engine.conversation.remove_system_messages_by_prefix(
                 PERSONA_EVICTION_PREFIXES)
+        # Resolve the agent before touching any state: if it can't be built (e.g.
+        # an invalid agents.<name>.model), type and instance must keep matching
+        # or dispatch() would call the new agent's method on the old agent.
+        agent = self.get_agent(agent_type, chat_engine)
         self.current_agent_type = agent_type
-        self.current_agent = self.get_agent(agent_type, chat_engine)
+        self.current_agent = agent
 
     def get_current_agent(self) -> Optional[Any]:
         """
