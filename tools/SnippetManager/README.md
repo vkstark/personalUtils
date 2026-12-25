@@ -358,6 +358,11 @@ version to `<storage file>.bak`. To undo the last change:
 cp ~/.snippets.json.bak ~/.snippets.json
 ```
 
+### Parallel use
+
+Commands that change the store take turns through `<storage file>.lock` (an empty file), so
+several terminals or scripts can add snippets at the same time. There is no locking on Windows.
+
 ## Tips
 
 1. **Use descriptive titles** - Makes searching easier
