@@ -5,7 +5,7 @@ models:
   simple: gpt-4o-mini        # Fast, cost-effective ($0.15/$0.60)
   general: gpt-4o            # Best balance ($2.50/$10.00)
   long_context: gpt-4.1      # 1M tokens for large codebases
-  reasoning: o3-mini         # Advanced reasoning ($1.00/$4.00)
+  reasoning: o3-mini         # Advanced reasoning ($1.10/$4.40)
 
 tools:
   # Utilities exposed to the LLM. Hand-registered in three places (see CLAUDE.md

@@ -249,7 +249,7 @@ print(f"Output tokens: {stats['total_output_tokens']:,}")
 - gpt-4o-mini: $0.15 / $0.60 (cheapest, fast)
 - gpt-4o: $2.50 / $10.00 (best general purpose)
 - gpt-4.1: $2.00 / $8.00 (long context)
-- o3-mini: $1.00 / $4.00 (reasoning)
+- o3-mini: $1.10 / $4.40 (reasoning)
 
 ---
 
