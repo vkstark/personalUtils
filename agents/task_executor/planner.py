@@ -190,49 +190,106 @@ Important:
         Returns:
             List of TaskStep objects
         """
-        steps: List[TaskStep] = []
-
-        try:
-            # Try to extract JSON from response: a fenced ```json block first
-            # (prose around the plan can contain other braces that make the
-            # greedy regex span non-JSON text), then the greedy match.
-            plan_data = None
-            fenced = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', response, re.DOTALL)
-            if fenced:
-                try:
-                    plan_data = json.loads(fenced.group(1))
-                except json.JSONDecodeError:
-                    plan_data = None
-            if plan_data is None:
-                json_match = re.search(r'\{.*\}', response, re.DOTALL)
-                if json_match:
-                    plan_data = json.loads(json_match.group())
-
-            if plan_data is not None:
-                for step_data in plan_data.get("steps", []):
-                    # Validate tool exists
-                    tool_needed = step_data.get("tool_needed")
-                    if tool_needed and tool_needed not in available_tools:
-                        tool_needed = None
-
-                    step = TaskStep(
-                        step_number=step_data.get("step_number", len(steps) + 1),
-                        description=step_data.get("description", ""),
-                        tool_needed=tool_needed,
-                        dependencies=step_data.get("dependencies", []),
-                        status="pending"
-                    )
-                    steps.append(step)
-
-            else:
-                # Fallback: parse numbered list format
-                steps = self._parse_numbered_list(response, available_tools)
-
-        except (json.JSONDecodeError, KeyError, ValueError):
+        entries = self._extract_plan_entries(response)
+        if entries is None:
             # Fallback: parse numbered list format
-            steps = self._parse_numbered_list(response, available_tools)
+            return self._parse_numbered_list(response, available_tools)
+
+        # Models are loose with the schema ("dependencies": null, "step 1", a
+        # plain string per step...). Coerce each field on its own so one odd
+        # value costs that value, not the entire plan.
+        steps: List[TaskStep] = []
+        for position, entry in enumerate(entries, start=1):
+            if isinstance(entry, str):
+                entry = {"description": entry}
+            if not isinstance(entry, dict):
+                continue
+
+            description = entry.get("description")
+            description = "" if description is None else str(description).strip()
+            if not description:
+                # Nothing to execute; it would be sent as an empty prompt.
+                continue
+
+            # Validate tool exists
+            tool_needed = entry.get("tool_needed")
+            if tool_needed not in available_tools:
+                tool_needed = None
+
+            step_number = self._to_step_number(entry.get("step_number"))
+            steps.append(TaskStep(
+                step_number=position if step_number is None else step_number,
+                description=description,
+                tool_needed=tool_needed,
+                dependencies=self._to_dependencies(entry.get("dependencies")),
+                status="pending"
+            ))
 
         return steps
+
+    @staticmethod
+    def _extract_plan_entries(response: str) -> Optional[List[Any]]:
+        """
+        Find the raw list of steps in an LLM response.
+
+        Accepts the requested `{"steps": [...]}` object as well as a bare
+        `[...]` array of steps.
+
+        Args:
+            response: Raw LLM response
+
+        Returns:
+            The unvalidated step entries, or None if there is no JSON plan
+        """
+        # The whole response first, then a fenced ```json block (prose around
+        # the plan can contain other braces that make the greedy regex span
+        # non-JSON text), then the greedy matches.
+        candidates = [response]
+        fenced = re.search(r'```(?:json)?\s*([\[{].*?[\]}])\s*```', response, re.DOTALL)
+        if fenced:
+            candidates.append(fenced.group(1))
+        array_match = re.search(r'\[\s*\{.*\}\s*\]', response, re.DOTALL)
+        # Only a top-level array: not the one inside a {"steps": [...]} object.
+        if array_match and array_match.start() < response.index('{'):
+            candidates.append(array_match.group())
+        json_match = re.search(r'\{.*\}', response, re.DOTALL)
+        if json_match:
+            candidates.append(json_match.group())
+
+        for candidate in candidates:
+            try:
+                data = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            entries = data.get("steps") if isinstance(data, dict) else data
+            if isinstance(entries, dict):  # {"steps": {"1": {...}, "2": {...}}}
+                entries = list(entries.values())
+            if isinstance(entries, list):
+                return entries
+        return None
+
+    @staticmethod
+    def _to_step_number(value: Any) -> Optional[int]:
+        """Coerce an LLM-supplied step number (2, 2.0, "2", "Step 2"), else None."""
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str):
+            match = re.fullmatch(r'\D*(\d+)\D*', value)
+            if match:
+                return int(match.group(1))
+        return None
+
+    @classmethod
+    def _to_dependencies(cls, value: Any) -> List[int]:
+        """Coerce LLM-supplied dependencies (null, 1, "1, 2", ["step 1"]) to ints."""
+        if isinstance(value, str):
+            value = value.split(",")
+        elif not isinstance(value, list):
+            value = [value]
+        numbers = [cls._to_step_number(item) for item in value]
+        return [number for number in numbers if number is not None]
 
     def _normalize_steps(self, steps: List[TaskStep]) -> List[TaskStep]:
         """

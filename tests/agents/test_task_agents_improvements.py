@@ -20,6 +20,7 @@ from ChatSystem.core.conversation import ConversationManager
 from ChatSystem.tools.tool_result import ToolExecutionResult, ToolStatus
 from agents.agent_manager import AgentManager, AgentType
 from agents.task_executor.executor import AgentExecutor
+from agents.task_executor.planner import TaskPlanner
 
 
 class _ScriptedClient:
@@ -262,3 +263,37 @@ class TestFailedAgentSwitch:
 
         assert manager.dispatch("hello") == "Hi!"
         assert manager.current_agent_type is AgentType.TASK_EXECUTOR
+
+
+class TestLooselyFormattedPlans:
+    @staticmethod
+    def _parse(response):
+        plan = TaskPlanner(_engine([response])).create_plan("The goal", ["todos"])
+        return [(s.description, s.dependencies) for s in plan.steps]
+
+    def test_steps_given_as_plain_strings(self):
+        assert self._parse('{"steps": ["Read the file", "Fix it"]}') == [
+            ("Read the file", []), ("Fix it", [])]
+
+    def test_null_steps_fall_back_to_the_goal(self):
+        assert self._parse('{"steps": null}') == [("The goal", [])]
+
+    @pytest.mark.parametrize("dependencies", [["step 1"], 1, "Step 1", [1, None]])
+    def test_loosely_typed_dependencies_keep_the_plan(self, dependencies):
+        second = dict(_step(2, "Fix"), dependencies=dependencies)
+        assert self._parse(_plan(_step(1, "Read"), second)) == [("Read", []), ("Fix", [1])]
+
+    def test_loosely_typed_step_numbers_keep_the_plan(self):
+        first = dict(_step("Step 1", "Read"), dependencies=None)
+        assert self._parse(_plan(first, _step("Step 2", "Fix", [1]))) == [
+            ("Read", []), ("Fix", [1])]
+
+    @pytest.mark.parametrize("wrap", ["{}", "```json\n{}\n```", "Here is the plan:\n{}\nDone."])
+    def test_bare_array_of_steps(self, wrap):
+        steps = json.dumps([_step(1, "Read"), _step(2, "Fix", [1])])
+        assert self._parse(wrap.replace("{}", steps)) == [("Read", []), ("Fix", [1])]
+
+    def test_step_without_description_is_not_sent_as_an_empty_message(self):
+        engine = _engine([_plan(_step(1, "Read"), _step(2, " "), _step(3, "Fix")), "a", "b", "c"])
+        _run(engine)
+        assert engine.client.prompts()[1:] == ["Read", "Fix"]
