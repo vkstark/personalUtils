@@ -56,3 +56,20 @@ class TestDatesToJson:
         text = convert(temp_dir, "2024-01-01: New Year\n", "in.yaml", "out.json", *option)
 
         assert json.loads(text) == {"2024-01-01": "New Year"}
+
+
+class TestFailedConversionKeepsOutput:
+    def test_existing_output_survives(self, temp_dir):
+        (temp_dir / "in.json").write_text('{"comment": "nice \\ud83d"}')
+        (temp_dir / "out.json").write_text('{"precious": 1}')
+
+        result = run(temp_dir, "in.json", "out.json", "--overwrite")
+
+        assert result.returncode == 1
+        assert (temp_dir / "out.json").read_text() == '{"precious": 1}'
+
+    def test_no_empty_output_is_left_behind(self, temp_dir):
+        (temp_dir / "in.json").write_text('{"comment": "nice \\ud83d"}')
+
+        assert run(temp_dir, "in.json", "out.json").returncode == 1
+        assert not (temp_dir / "out.json").exists()

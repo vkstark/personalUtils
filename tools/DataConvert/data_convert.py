@@ -144,6 +144,12 @@ class DataConverter:
         else:
             raise ValueError(f"Unsupported format: {format}")
 
+        # Check before opening: 'w' truncates, which would destroy an existing file
+        try:
+            content.encode('utf-8')
+        except UnicodeEncodeError as e:
+            raise ValueError(f"Cannot write {filepath}, it is left unchanged: {e}")
+
         with open(filepath, 'w', encoding='utf-8') as f:
             f.write(content)
 
