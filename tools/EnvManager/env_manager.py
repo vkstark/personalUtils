@@ -59,7 +59,7 @@ class EnvManager:
         variables = {}
 
         try:
-            with open(filepath, 'r', encoding='utf-8') as f:
+            with open(filepath, 'r', encoding='utf-8-sig') as f:  # -sig: skip a BOM
                 for line_num, line in enumerate(f, 1):
                     line = line.strip()
 
@@ -67,8 +67,8 @@ class EnvManager:
                     if not line or line.startswith('#'):
                         continue
 
-                    # Parse KEY=VALUE
-                    match = re.match(r'^([A-Z_][A-Z0-9_]*)\s*=\s*(.*)$', line, re.IGNORECASE)
+                    # Parse KEY=VALUE or export KEY=VALUE
+                    match = re.match(r'^(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=\s*(.*)$', line, re.IGNORECASE)
                     if match:
                         key, value = match.groups()
 

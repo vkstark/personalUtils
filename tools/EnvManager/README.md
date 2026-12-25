@@ -286,7 +286,8 @@ REDIS_URL='redis://localhost:6379/0'
 - Empty lines (ignored)
 - Single and double quotes for values
 - Values with spaces (must be quoted)
-- Standard KEY=VALUE format
+- Standard KEY=VALUE format, optionally prefixed with `export`
+- UTF-8 files with or without a BOM
 
 ## Validation Patterns
 

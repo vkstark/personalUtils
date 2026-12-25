@@ -48,3 +48,24 @@ class TestSourceIsNotDestroyed:
 
         assert run(temp_dir, "template", ".env", ".env").returncode == 1
         assert env.read_text() == "API_KEY=secret\n"
+
+
+class TestEveryVariableIsRead:
+    def test_export_prefix(self, temp_dir):
+        env = temp_dir / ".env"
+        env.write_text("export API_KEY=abc\nexport\tTABBED=1\nPORT=1\nexport=plain\n")
+
+        assert parse(env) == {"API_KEY": "abc", "TABBED": "1", "PORT": "1", "export": "plain"}
+        assert run(temp_dir, "validate", ".env", "--required", "API_KEY").returncode == 0
+
+    def test_utf8_bom(self, temp_dir):
+        env = temp_dir / ".env"
+        env.write_bytes(b"\xef\xbb\xbfFIRST=1\r\nSECOND=2\r\n")
+
+        assert parse(env) == {"FIRST": "1", "SECOND": "2"}
+
+    def test_merge_keeps_exported_variables(self, temp_dir):
+        (temp_dir / "base").write_text("export API_KEY=abc\nPORT=1\n")
+
+        assert run(temp_dir, "merge", "base", "-o", "out").returncode == 0
+        assert "API_KEY=abc" in (temp_dir / "out").read_text()
