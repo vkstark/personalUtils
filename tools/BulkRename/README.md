@@ -278,7 +278,9 @@ options:
 2. **Use interactive mode (-i)** for important files
 3. **History is saved** in `~/.bulk_rename_history.json`
 4. **Undo is available** for the last 50 operations
-5. **Backup is automatic** unless disabled with --no-backup
+5. **Backup is automatic** unless disabled with --no-backup. A run or undo
+   that was cut short (Ctrl+C, closed terminal, crash) can be undone or repeated too,
+   and a warning is printed if the history can't be saved
 
 ## Exit Codes
 
