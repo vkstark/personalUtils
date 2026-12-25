@@ -157,6 +157,14 @@ class Message(BaseModel):
 
         return msg
 
+    def to_text(self) -> str:
+        """Render the content plus any tool calls as readable text."""
+        parts = [self.content] if self.content else []
+        for tool_call in self.tool_calls or []:
+            function = tool_call.get("function") or {}
+            parts.append(f"[tool call] {function.get('name')}({function.get('arguments') or ''})")
+        return "\n".join(parts)
+
 
 def _interrupted_tool_response(tool_call: Dict[str, Any]) -> Message:
     """Stand-in response for a tool call whose turn died before it was answered."""
@@ -963,6 +971,32 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
 
         return summary_text
 
+    @contextlib.contextmanager
+    def _detached_history(self):
+        """
+        Swap in an empty, unsaved history and restore the real one on exit.
+
+        Lets an internal LLM request go through `ChatEngine.chat()` without its
+        prompt and reply, or a failure halfway, ending up in the conversation.
+        """
+        saved = {
+            name: getattr(self, name) for name in (
+                "messages", "auto_save", "auto_summarize_enabled",
+                "_total_tokens", "_role_counts", "_cached_openai_messages",
+                "_cached_openai_messages_no_system", "_cached_dumped_messages",
+                "_cached_summary",
+            )
+        }
+        self.messages = []
+        self.auto_save = False
+        self.auto_summarize_enabled = False
+        self._reset_state()
+        try:
+            yield
+        finally:
+            for name, value in saved.items():
+                setattr(self, name, value)
+
     def _llm_summarize(self, chat_engine: 'ChatEngine', messages: List[Message]) -> str:
         """
         Use LLM to create an intelligent summary of messages.
@@ -978,8 +1012,11 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
         conversation_text = []
         for msg in messages:
             role_label = msg.role.upper()
-            content = msg.content or "[tool call]"
-            conversation_text.append(f"[{role_label}] {content[:500]}")
+            content = msg.to_text()
+            if msg.role != "system":
+                # System messages here are prior summaries, already size-capped
+                content = content[:MAX_SUMMARY_CHARS]
+            conversation_text.append(f"[{role_label}] {content}")
 
         # Create summarization prompt
         prompt = f"""Summarize the following conversation concisely, preserving key information, decisions, and context:
@@ -992,12 +1029,14 @@ Provide a concise summary in 3-5 paragraphs that captures:
 3. Important facts or data mentioned
 4. Any ongoing tasks or action items"""
 
-        # Get summary from LLM
-        response_parts = []
-        for chunk in chat_engine.chat(prompt):
-            response_parts.append(chunk)
+        # Get summary from LLM, keeping this internal exchange out of the history
+        conversation = getattr(chat_engine, "conversation", None)
+        if not isinstance(conversation, ConversationManager):
+            conversation = self
+        with conversation._detached_history():
+            response = "".join(chat_engine.chat(prompt))
 
-        return "".join(response_parts)[:MAX_SUMMARY_CHARS]
+        return response[:MAX_SUMMARY_CHARS]
 
     def _structural_summarize(self, messages: List[Message]) -> str:
         """

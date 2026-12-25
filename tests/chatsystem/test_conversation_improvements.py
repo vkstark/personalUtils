@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -110,6 +111,47 @@ def _assert_state_consistent(conv):
     roles = [m.role for m in conv.messages]
     assert dict(conv._role_counts) == {r: roles.count(r) for r in set(roles)}
     assert conv.get_messages() == [m.to_openai_format() for m in conv.messages]
+
+
+def _fill(conv, turns=10, words=60):
+    for i in range(turns):
+        conv.add_message(role="user", content=f"question {i} " + "word " * words)
+        conv.add_message(role="assistant", content=f"answer {i} " + "word " * words)
+
+
+@pytest.fixture
+def make_engine(monkeypatch):
+    """Real ChatEngine whose API client replays scripted replies and records requests."""
+    monkeypatch.setattr(ce, "OpenAI", MagicMock())
+    ce.ChatEngine.clear_client_cache()
+
+    def build(conv, *replies):
+        engine = ce.ChatEngine(
+            settings=Settings(openai_api_key="test-key-conv", stream_responses=False),
+            conversation=conv,
+        )
+        script = list(replies)
+        requests = []
+
+        def create(**params):
+            requests.append(params)
+            reply = script.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            message = SimpleNamespace(content=reply, tool_calls=None, refusal=None)
+            if not isinstance(reply, str):  # a list of tool calls
+                message.content, message.tool_calls = None, reply
+            return SimpleNamespace(
+                usage=None, choices=[SimpleNamespace(message=message, finish_reason="stop")]
+            )
+
+        engine.client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+        )
+        return engine, requests
+
+    yield build
+    ce.ChatEngine.clear_client_cache()
 
 
 class TestTwoTerminals:
@@ -333,6 +375,49 @@ class TestInterruptedToolTurn:
         conv = _conv(auto_save=True, history_file=str(path))
 
         assert [m.role for m in conv.messages] == ["user"]
+
+
+class TestSummaryRequestIsolation:
+    """/summarize talks to the model on the side; the chat must not see it."""
+
+    def test_failed_request_leaves_history_untouched(self, make_engine, tmp_path):
+        path = tmp_path / "hist.json"
+        conv = _conv(auto_save=True, history_file=str(path))
+        _fill(conv)
+        before = list(conv.messages)
+        engine, _ = make_engine(conv, RuntimeError("API down"))
+
+        with pytest.raises(RuntimeError):
+            conv.summarize_conversation(chat_engine=engine)
+
+        assert conv.messages == before
+        _assert_state_consistent(conv)
+        assert "Summarize the following" not in path.read_text()
+        conv.add_message(role="user", content="still saving")
+        assert _saved(path)[-1] == "still saving"
+
+    def test_summary_that_would_not_help_is_refused(self, make_engine):
+        """The size check must use the real history, not one inflated by the prompt."""
+        conv = _conv()
+        _fill(conv, turns=3, words=1)
+        before = list(conv.messages)
+        engine, _ = make_engine(conv, "wordy " * 300)
+
+        assert conv.summarize_conversation(chat_engine=engine) is None
+        assert conv.messages == before
+        _assert_state_consistent(conv)
+
+    def test_history_is_not_sent_a_second_time(self, make_engine):
+        conv = _conv()
+        _fill(conv)
+        engine, requests = make_engine(conv, "first summary", "second summary")
+        conv.summarize_conversation(chat_engine=engine)
+        _fill(conv)
+
+        conv.summarize_conversation(chat_engine=engine)
+
+        assert [len(r["messages"]) for r in requests] == [1, 1]
+        assert "first summary" in requests[1]["messages"][0]["content"]
 
 
 if __name__ == "__main__":
