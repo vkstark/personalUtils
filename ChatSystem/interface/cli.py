@@ -19,7 +19,7 @@ from rich.progress import TextColumn
 
 from pydantic import ValidationError
 
-from ..core.config import Settings, get_settings
+from ..core.config import VALID_MODELS, Settings, get_settings
 from ..core.chat_engine import ChatEngine
 from ..core.conversation import ConversationManager
 from ..core import sessions
@@ -91,7 +91,7 @@ class ChatCLI:
         welcome_text = f"""
 # 🤖 ChatSystem v2.0
 
-**Powered by:** {self.settings.model_name}
+**Powered by:** {self._active_model()}
 **Current Agent:** {current_agent_info.get('name', 'Unknown')}
 **Tools Available:** {len(self.tool_registry.tools)}
 **Context window:** {self.chat_engine.conversation.max_tokens:,} tokens
@@ -133,7 +133,7 @@ Type your message or try these commands:
             ("/summarize", "Manually trigger conversation summarization"),
             ("/clear", "Clear conversation history"),
             ("/export [file]", "Export conversation to file (.json, .md or .txt)"),
-            ("/model", "Change model"),
+            ("/model [name]", "Show or change the model"),
             ("/exit or /quit", "Exit the chat"),
         ]
 
@@ -389,6 +389,39 @@ Type your message or try these commands:
 
         except Exception as e:
             self.console.print(f"[red]Error during summarization:[/red] {escape(str(e))}")
+
+    def _active_model(self) -> str:
+        """The model that answers the user's messages.
+
+        Agents run on their own `agents.<name>.model`, which overrides
+        MODEL_NAME, so settings.model_name alone would misreport it.
+        """
+        model = getattr(self.agent, "model", None)
+        if model:
+            return model
+        if self.agent_manager.current_agent_type is AgentType.TASK_EXECUTOR:
+            return self.settings.model_name
+        return self.settings.get_model_for_task("reasoning")
+
+    def handle_model_command(self, name: Optional[str] = None):
+        """Show the model in use, or switch to `name`"""
+        if not name:
+            self.console.print(f"\n[cyan]Current model:[/cyan] {self._active_model()}")
+            self.console.print(f"[dim]Change it with /model <name>: {', '.join(VALID_MODELS)}[/dim]")
+            return
+
+        name = name.strip().lower()
+        if name not in VALID_MODELS:
+            self.console.print(f"[red]Unknown model:[/red] {escape(name)}")
+            self.console.print(f"Choose one of: {', '.join(VALID_MODELS)}")
+            return
+
+        # The agent answers with its own model; planning and /summarize use the
+        # default one. Change both so nothing keeps billing the old model.
+        if self.agent is not None:
+            self.agent.model = name
+        self.settings.model_name = name
+        self.console.print(f"[green]✓[/green] Model changed to {name}")
 
     def export_conversation(self, filename: Optional[str] = None):
         """Export the conversation; the file's extension selects the format"""
@@ -662,9 +695,8 @@ Type your message or try these commands:
         elif base_cmd == "/export":
             self.export_conversation(cmd_arg)
 
-        elif cmd == "/model":
-            self.console.print(f"\n[cyan]Current model:[/cyan] {self.settings.model_name}")
-            # Could add model switching here
+        elif base_cmd == "/model":
+            self.handle_model_command(cmd_arg)
 
         else:
             self.console.print(f"[red]Unknown command:[/red] {escape(command)}")
