@@ -366,6 +366,11 @@ file              .env file to validate
                   Validation patterns
 ```
 
+Both flags can be repeated; all occurrences are checked, also several patterns for the
+same variable. A `--pattern` that is not `VAR:REGEX`, or whose regex is invalid, is an
+error (exit code 1). A pattern is only applied if the file sets the variable; list the
+variable under `--required` as well if it must be there.
+
 ### Template Options
 
 ```
