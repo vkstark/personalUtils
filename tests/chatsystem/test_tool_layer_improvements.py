@@ -543,3 +543,42 @@ class TestCompareEnvFiles:
         argv = shlex.split(result.stdout.split("manually: ")[1])
         done = subprocess.run([sys.executable, *argv[1:]], cwd=executor.utils_dir, capture_output=True, encoding="utf-8")
         assert done.returncode == 0, done.stderr
+
+
+class TestPromisedOptions:
+    """What a tool description promises must be reachable through its arguments."""
+
+    def test_response_headers_are_returned(self, tmp_path):
+        # Like the real APITester, print headers only on request
+        stub_tool(tmp_path, "APITester/api_tester.py", """
+            import sys
+            print("Status: 200 | Time: 0.1s")
+            if "--show-headers" in sys.argv:
+                print("Cache-Control: no-store")
+        """)
+        executor = ToolExecutor(utils_dir=str(tmp_path), allowed_url_hosts=["api.example"])
+        result = executor.execute("test_api_endpoint", {"url": "https://api.example/", "method": "HEAD"})
+        assert result.status == ToolStatus.SUCCESS, result.error_message
+        assert "Cache-Control: no-store" in result.stdout
+
+    def test_duplicates_can_be_filtered_by_size(self, tmp_path):
+        for name, content in (("s1", "tiny"), ("s2", "tiny"), ("big1", "x" * 5000), ("big2", "x" * 5000)):
+            (tmp_path / name).write_text(content)
+        executor = ToolExecutor()
+        large = executor.execute("find_duplicate_files", {"path": str(tmp_path), "min_size": 1000})
+        assert large.status == ToolStatus.SUCCESS, large.error_message
+        assert "big1" in large.stdout and "s1" not in large.stdout
+        small = executor.execute("find_duplicate_files", {"path": str(tmp_path), "max_size": 1000})
+        assert "s1" in small.stdout and "big1" not in small.stdout
+        unlimited = executor.execute(
+            "find_duplicate_files", {"path": str(tmp_path), "min_size": 0, "max_size": 0})
+        assert "s1" in unlimited.stdout and "big1" in unlimited.stdout
+
+    def test_tree_can_show_permissions(self, tmp_path):
+        script = tmp_path / "run.sh"
+        script.write_text("")
+        script.chmod(0o644)
+        result = ToolExecutor().execute(
+            "visualize_directory_tree", {"path": str(tmp_path), "show_permissions": True})
+        assert result.status == ToolStatus.SUCCESS, result.error_message
+        assert "rw-r--r--" in result.stdout
