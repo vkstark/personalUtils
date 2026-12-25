@@ -604,6 +604,11 @@ class ToolExecutor:
                     has_side_effects=True
                 )
 
+            # The CLI's search query already matches titles; there is no title filter
+            query = args.get("query") or args.get("title")
+            if action == "list" and query:
+                action = "search"  # the same, with a text filter
+
             # SnippetManager: the top-level `--no-color` flag must precede the
             # subcommand (same rule as EnvManager below)
             cmd.append("--no-color")
@@ -621,13 +626,13 @@ class ToolExecutor:
                 # list/search), not a title
                 cmd.extend(["--", args.get("id", "")])
 
-            elif action == "search":
+            elif action in ("search", "list"):
                 if args.get("language"):
                     cmd.append(f"--language={args['language']}")
                 if args.get("tags"):
                     cmd.extend(["--tags"] + args["tags"])
-                if args.get("query"):
-                    cmd.extend(["--", args["query"]])
+                if query and action == "search":
+                    cmd.extend(["--", query])
 
         elif function_name == "bulk_rename_files":
             # This is complex - requires manual confirmation

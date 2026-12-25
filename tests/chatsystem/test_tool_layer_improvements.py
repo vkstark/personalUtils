@@ -381,3 +381,28 @@ class TestManualCommands:
         result = ToolExecutor().execute("bulk_rename_files", {"path": ".", **args})
         assert result.status == ToolStatus.ERROR
         assert "needs a" in result.error_message
+
+
+class TestSnippetFilters:
+    """list and search must apply the filters the schema offers."""
+
+    @pytest.fixture
+    def executor(self):
+        executor = ToolExecutor()
+        for title, language, tag in (("Quick sort", "python", "algo"), ("Docker run", "bash", "ops")):
+            added = executor.execute("manage_code_snippets", {
+                "action": "add", "title": title, "language": language, "code": "...", "tags": [tag],
+            })
+            assert added.status == ToolStatus.SUCCESS
+        return executor
+
+    @pytest.mark.parametrize("query", [
+        {"action": "list", "language": "python"},
+        {"action": "list", "tags": ["algo"]},
+        {"action": "list", "query": "quick"},
+        {"action": "search", "title": "quick"},
+    ])
+    def test_only_matching_snippets_are_returned(self, executor, query):
+        result = executor.execute("manage_code_snippets", query)
+        assert "Quick sort" in result.stdout
+        assert "Docker run" not in result.stdout
