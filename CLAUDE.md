@@ -26,6 +26,7 @@ pip install -r requirements.txt -r requirements-dev.txt   # runtime + test deps
 cp .env.example .env                                       # then set OPENAI_API_KEY
 
 python -m ChatSystem            # launch the interactive Rich CLI
+python -m tools [name] [args]   # list / run a standalone utility
 ```
 
 ### Tests
@@ -55,11 +56,12 @@ case-insensitive filesystem (the macOS default).
 
 ### Lint / typecheck
 
-`ruff` and `mypy` are dev deps (run ad hoc — no enforced step / no config file yet):
+`ruff` (rules pinned in `ruff.toml`) and `mypy` are dev deps; CI (`.github/workflows/tests.yml`) runs both plus the
+offline suite on Python 3.9 and 3.13:
 
 ```bash
-ruff check ChatSystem agents      # F-checks are clean; keep them that way
-mypy ChatSystem agents            # optional
+ruff check .                      # clean; keep it that way
+mypy ChatSystem agents
 ```
 
 ## Architecture
