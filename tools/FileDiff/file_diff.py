@@ -240,6 +240,19 @@ class FileDiff:
             [self._normalize_line(line) for line in lines2]
         )
 
+    def _count_changes(self, matcher: difflib.SequenceMatcher):
+        """Fill the statistics, which describe the files and not the display mode"""
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            old, new = i2 - i1, j2 - j1
+            if tag == 'equal':
+                self.stats['unchanged_lines'] += old
+            else:
+                # A block of 2 lines replaced by 5 is 2 modified and 3 added lines
+                self.stats['modified_lines'] += min(old, new)
+                self.stats['deleted_lines'] += max(old - new, 0)
+                self.stats['added_lines'] += max(new - old, 0)
+                self.stats['total_changes'] += max(old, new)
+
     def _get_terminal_width(self) -> int:
         """Get terminal width"""
         try:
@@ -283,6 +296,7 @@ class FileDiff:
             lines2 = self._keep_bytes(lines2, encoding2)
             if not self._ignores_anything():
                 matcher = self._matcher(lines1, lines2)
+        self._count_changes(matcher)
 
         encodings_differ = self._encodings_differ(encoding1, encoding2)
         if encodings_differ and all(opcode[0] == 'equal' for opcode in matcher.get_opcodes()):
@@ -340,9 +354,8 @@ class FileDiff:
         header = self._colorize(f"+++ {file2}", Colors.BRIGHT_GREEN + Colors.BOLD)
         output.append(header)
 
-        def add_lines(prefix: str, lines: List[str], stat: str, color: str):
+        def add_lines(prefix: str, lines: List[str], color: str):
             for line in lines:
-                self.stats[stat] += 1
                 output.append(self._colorize(prefix + line.rstrip('\n'), color))
                 if not line.endswith('\n'):
                     output.append("\\ No newline at end of file")
@@ -355,11 +368,10 @@ class FileDiff:
 
             for tag, i1, i2, j1, j2 in group:
                 if tag == 'equal':
-                    add_lines(' ', lines1[i1:i2], 'unchanged_lines', Colors.DIM)
+                    add_lines(' ', lines1[i1:i2], Colors.DIM)
                     continue
-                add_lines('-', lines1[i1:i2], 'deleted_lines', Colors.BRIGHT_RED)
-                add_lines('+', lines2[j1:j2], 'added_lines', Colors.BRIGHT_GREEN)
-                self.stats['total_changes'] += (i2 - i1) + (j2 - j1)
+                add_lines('-', lines1[i1:i2], Colors.BRIGHT_RED)
+                add_lines('+', lines2[j1:j2], Colors.BRIGHT_GREEN)
 
         return '\n'.join(output)
 
@@ -387,11 +399,8 @@ class FileDiff:
         header = self._colorize(f"--- {file2}", Colors.BRIGHT_GREEN + Colors.BOLD)
         output.append(header)
 
-        def add_lines(prefix: str, lines: List[str], stat: str, color: str):
+        def add_lines(prefix: str, lines: List[str], color: str):
             for line in lines:
-                self.stats[stat] += 1
-                if stat != 'unchanged_lines':
-                    self.stats['total_changes'] += 1
                 output.append(self._colorize(prefix + line.rstrip('\n'), color))
                 if not line.endswith('\n'):
                     output.append("\\ No newline at end of file")
@@ -408,11 +417,11 @@ class FileDiff:
             if tags & {'replace', 'delete'}:
                 for tag, i1, i2, _, _ in group:
                     if tag == 'equal':
-                        add_lines('  ', lines1[i1:i2], 'unchanged_lines', Colors.DIM)
+                        add_lines('  ', lines1[i1:i2], Colors.DIM)
                     elif tag == 'delete':
-                        add_lines('- ', lines1[i1:i2], 'deleted_lines', Colors.BRIGHT_RED)
+                        add_lines('- ', lines1[i1:i2], Colors.BRIGHT_RED)
                     elif tag == 'replace':
-                        add_lines('! ', lines1[i1:i2], 'modified_lines', Colors.BRIGHT_RED)
+                        add_lines('! ', lines1[i1:i2], Colors.BRIGHT_RED)
 
             # New section, likewise
             new_range = self._context_range(group[0][3], group[-1][4])
@@ -420,11 +429,11 @@ class FileDiff:
             if tags & {'replace', 'insert'}:
                 for tag, _, _, j1, j2 in group:
                     if tag == 'equal':
-                        add_lines('  ', lines2[j1:j2], 'unchanged_lines', Colors.DIM)
+                        add_lines('  ', lines2[j1:j2], Colors.DIM)
                     elif tag == 'insert':
-                        add_lines('+ ', lines2[j1:j2], 'added_lines', Colors.BRIGHT_GREEN)
+                        add_lines('+ ', lines2[j1:j2], Colors.BRIGHT_GREEN)
                     elif tag == 'replace':
-                        add_lines('! ', lines2[j1:j2], 'modified_lines', Colors.BRIGHT_GREEN)
+                        add_lines('! ', lines2[j1:j2], Colors.BRIGHT_GREEN)
 
         return '\n'.join(output)
 
@@ -454,7 +463,6 @@ class FileDiff:
                     right = f"{j1 + (i - i1) + 1:4d} {line2}" if self.show_line_numbers else line2
 
                     output.append(self._colorize(f"{left} │ {right}", Colors.DIM))
-                    self.stats['unchanged_lines'] += 1
 
             elif tag == 'delete':
                 # Lines only in file1
@@ -468,8 +476,6 @@ class FileDiff:
                     output.append(self._colorize(f"{left}", Colors.BG_DARK_RED + Colors.BRIGHT_WHITE) +
                                 self._colorize(" < ", Colors.BRIGHT_RED + Colors.BOLD) +
                                 " " * (col_width - 1))
-                    self.stats['deleted_lines'] += 1
-                    self.stats['total_changes'] += 1
 
             elif tag == 'insert':
                 # Lines only in file2
@@ -483,8 +489,6 @@ class FileDiff:
                     output.append(" " * col_width +
                                 self._colorize(" > ", Colors.BRIGHT_GREEN + Colors.BOLD) +
                                 self._colorize(f"{right}", Colors.BG_DARK_GREEN + Colors.BRIGHT_WHITE))
-                    self.stats['added_lines'] += 1
-                    self.stats['total_changes'] += 1
 
             elif tag == 'replace':
                 # Lines are different
@@ -509,9 +513,6 @@ class FileDiff:
                                 self._colorize(" ≠ ", Colors.BRIGHT_YELLOW + Colors.BOLD) +
                                 self._colorize(f"{right}", Colors.BG_DARK_GREEN + Colors.BRIGHT_WHITE))
 
-                self.stats['modified_lines'] += max(i2 - i1, j2 - j1)
-                self.stats['total_changes'] += max(i2 - i1, j2 - j1)
-
         return '\n'.join(output)
 
     def _minimal_diff(self, file1: str, file2: str, lines1: List[str], lines2: List[str],
@@ -521,7 +522,6 @@ class FileDiff:
 
         for tag, i1, i2, j1, j2 in matcher.get_opcodes():
             if tag == 'equal':
-                self.stats['unchanged_lines'] += (i2 - i1)
                 continue
 
             # Show line range
@@ -533,15 +533,11 @@ class FileDiff:
                 for i in range(i1, i2):
                     line = self._display(lines1[i])
                     output.append(self._colorize(f"- {line}", Colors.BRIGHT_RED))
-                    self.stats['deleted_lines'] += 1
-                    self.stats['total_changes'] += 1
 
             elif tag == 'insert':
                 for j in range(j1, j2):
                     line = self._display(lines2[j])
                     output.append(self._colorize(f"+ {line}", Colors.BRIGHT_GREEN))
-                    self.stats['added_lines'] += 1
-                    self.stats['total_changes'] += 1
 
             elif tag == 'replace':
                 for i in range(i1, i2):
@@ -550,8 +546,6 @@ class FileDiff:
                 for j in range(j1, j2):
                     line = self._display(lines2[j])
                     output.append(self._colorize(f"+ {line}", Colors.BRIGHT_GREEN))
-                self.stats['modified_lines'] += max(i2 - i1, j2 - j1)
-                self.stats['total_changes'] += max(i2 - i1, j2 - j1)
 
         return '\n'.join(output)
 
@@ -577,20 +571,6 @@ class FileDiff:
             context=True,
             numlines=self.context_lines
         )
-
-        # Count changes for stats
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-            if tag == 'equal':
-                self.stats['unchanged_lines'] += (i2 - i1)
-            elif tag == 'delete':
-                self.stats['deleted_lines'] += (i2 - i1)
-                self.stats['total_changes'] += (i2 - i1)
-            elif tag == 'insert':
-                self.stats['added_lines'] += (j2 - j1)
-                self.stats['total_changes'] += (j2 - j1)
-            elif tag == 'replace':
-                self.stats['modified_lines'] += max(i2 - i1, j2 - j1)
-                self.stats['total_changes'] += max(i2 - i1, j2 - j1)
 
         return page
 
