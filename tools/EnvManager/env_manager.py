@@ -45,10 +45,10 @@ class EnvEntry(NamedTuple):
 
 _ASSIGNMENT_RE = re.compile(r'(export\s+)?([A-Z_][A-Z0-9_]*)\s*=(.*)', re.IGNORECASE)
 
-# A complete quoted value, which may span lines
+# A complete quoted value (may span lines), optionally followed by a comment
 _QUOTED_RES = {
-    '"': re.compile(r'"((?:\\.|[^"\\])*)"[ \t]*(?=\n|\Z)', re.DOTALL),
-    "'": re.compile(r"'([^']*)'[ \t]*(?=\n|\Z)"),
+    '"': re.compile(r'"((?:\\.|[^"\\])*)"[ \t]*(?:#[^\n]*)?(?=\n|\Z)', re.DOTALL),
+    "'": re.compile(r"'([^']*)'[ \t]*(?:#[^\n]*)?(?=\n|\Z)"),
 }
 
 class EnvManager:
@@ -131,11 +131,15 @@ class EnvManager:
                 value = text[1:-1]
                 return value, self._format_value(value), 0
 
-        # Unquoted: add quotes around spaces only if that leaves the value as it is
-        source = text
-        if re.search(r'\s', text) and not re.search(r'["\\]', text):
-            source = f'"{text}"'
-        return text, source, 0
+        # Unquoted: a '#' preceded by whitespace starts a comment
+        match = re.match(r'(.*?)(\s+#.*)?$', raw)
+        value, comment = match.group(1).strip(), (match.group(2) or '').rstrip()
+
+        # Add quotes around spaces only if that leaves the value as it is
+        source = value
+        if re.search(r'\s', value) and not re.search(r'["\\]', value):
+            source = f'"{value}"'
+        return value, source + comment, 0
 
     def _format_value(self, value: str) -> str:
         """Quote a value, if needed, so that it reads back unchanged"""

@@ -285,7 +285,8 @@ REDIS_URL='redis://localhost:6379/0'
 ```
 
 **Supported features:**
-- Comments (lines starting with #)
+- Comments (lines starting with #, or after a value: `PORT=5432 # default`)
+- `#` inside quotes or a word is part of the value: `COLOR=#fff`, `NAME="a # b"`
 - Empty lines (ignored)
 - Single and double quotes for values, which may span several lines
 - `\"` and `\\` escapes inside double quotes (single-quoted values are literal)
