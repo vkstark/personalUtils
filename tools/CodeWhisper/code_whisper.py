@@ -1258,8 +1258,12 @@ Examples:
                 return
         
         # Format and display results
-        if args.stats_only:
-            stats_content = f"""📊 Analysis Summary:
+        if args.stats_only and args.format == 'json':
+            output = json.dumps({'statistics': analyzer.stats}, indent=2)
+        elif args.stats_only and args.format == 'markdown':
+            output = analyzer.format_analysis({}, 'markdown')  # header and statistics only
+        elif args.stats_only:
+            output = f"""📊 Analysis Summary:
 ├─ Files Analyzed: {analyzer.stats['files_analyzed']}
 ├─ Lines of Code: {analyzer.stats['total_lines']}
 ├─ Functions: {analyzer.stats['total_functions']}
@@ -1267,22 +1271,18 @@ Examples:
 ├─ Imports: {analyzer.stats['total_imports']}
 ├─ Avg Complexity: {analyzer.stats['avg_complexity']:.2f}
 └─ Syntax Errors: {analyzer.stats['syntax_errors']}"""
-            print(stats_content)
         else:
             output = analyzer.format_analysis(results, args.format)
-            
-            if args.output:
-                # Remove color codes for file output if terminal format
-                if args.format == 'terminal':
-                    clean_output = re.sub(r'\033\[[0-9;]*m', '', output)
-                    with open(args.output, 'w', encoding='utf-8') as f:
-                        f.write(clean_output)
-                else:
-                    with open(args.output, 'w', encoding='utf-8') as f:
-                        f.write(output)
-                print(f"Analysis saved to: {args.output}", file=status)
-            else:
-                print(output)
+        
+        if args.output:
+            # Remove color codes for file output if terminal format
+            if args.format == 'terminal':
+                output = re.sub(r'\033\[[0-9;]*m', '', output)
+            with open(args.output, 'w', encoding='utf-8') as f:
+                f.write(output)
+            print(f"Analysis saved to: {args.output}", file=status)
+        else:
+            print(output)
         
         # Surface a closed pipe here rather than during interpreter shutdown
         sys.stdout.flush()

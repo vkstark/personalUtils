@@ -52,7 +52,7 @@ python analyzer.py [options]
 | `--exclude PATTERN`      | Exclude pattern (repeatable)                     |
 | `--format`               | Output format: `terminal`, `json`, or `markdown` |
 | `-o FILE`                | Output file path                                 |
-| `--stats-only`           | Show summary stats only                          |
+| `--stats-only`           | Show summary stats only (works with `--format` and `-o`) |
 | `--no-color`             | Disable colored terminal output                  |
 | `--version`              | Show version number                              |
 
