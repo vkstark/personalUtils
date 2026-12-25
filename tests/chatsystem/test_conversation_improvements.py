@@ -94,6 +94,24 @@ def other_terminal(sessions_dir):
         child.stdout.close()
 
 
+def _tool_calls(*ids, name="FileDiff", arguments="{}"):
+    return [
+        {"id": i, "type": "function", "function": {"name": name, "arguments": arguments}}
+        for i in ids
+    ]
+
+
+def _assert_state_consistent(conv):
+    """Running totals and caches must match a from-scratch recount."""
+    assert conv.count_tokens() == sum(
+        m.model_copy(update={"tokens": None}).get_token_count(conv.encoding)
+        for m in conv.messages
+    )
+    roles = [m.role for m in conv.messages]
+    assert dict(conv._role_counts) == {r: roles.count(r) for r in set(roles)}
+    assert conv.get_messages() == [m.to_openai_format() for m in conv.messages]
+
+
 class TestTwoTerminals:
     """The same history open in two processes: neither may erase the other's turns."""
 
@@ -278,6 +296,43 @@ class TestUnloadableHistory:
         conv = _conv(auto_save=True, history_file=str(path))
 
         assert [m.content for m in conv.messages] == ["saved by Notepad"]
+
+
+class TestInterruptedToolTurn:
+    """Every tool call needs a response, or the API rejects the whole session."""
+
+    def test_ctrl_c_during_a_tool_leaves_a_resumable_history(self, tmp_path):
+        path = str(tmp_path / "hist.json")
+        conv = _conv(auto_save=True, history_file=path)
+        conv.add_message(role="user", content="compare them")
+        # What ChatEngine._handle_tool_calls does when Ctrl-C lands in tool "b"
+        with pytest.raises(KeyboardInterrupt):
+            with conv.batch_saves():
+                conv.add_message(role="assistant", tool_calls=_tool_calls("a", "b"))
+                conv.add_message(role="tool", content="done", tool_call_id="a", name="FileDiff")
+                raise KeyboardInterrupt
+        conv.add_message(role="user", content="try again")
+
+        reopened = _conv(auto_save=True, history_file=path)
+
+        shape = [(m.role, m.tool_call_id) for m in reopened.messages[1:]]
+        assert shape == [
+            ("user", None), ("assistant", None), ("tool", "a"), ("tool", "b"), ("user", None),
+        ]
+        assert reopened.messages[3].content == "done"
+        assert "interrupted" in reopened.messages[4].content
+        _assert_state_consistent(reopened)
+
+    def test_response_without_a_call_is_dropped(self, tmp_path):
+        path = tmp_path / "hist.json"
+        path.write_text(json.dumps({"messages": [
+            {"role": "tool", "content": "whose?", "tool_call_id": "gone"},
+            {"role": "user", "content": "hi"},
+        ]}))
+
+        conv = _conv(auto_save=True, history_file=str(path))
+
+        assert [m.role for m in conv.messages] == ["user"]
 
 
 if __name__ == "__main__":
