@@ -5,6 +5,7 @@ These drive the real ChatEngine, so the tool loop, the history and the planner
 interact as in production; only the OpenAI client is scripted.
 """
 
+import io
 import json
 from types import SimpleNamespace
 
@@ -13,10 +14,12 @@ from openai.types.chat.chat_completion_message_tool_call import (
     ChatCompletionMessageToolCall,
     Function,
 )
+from rich.console import Console
 
 from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings
 from ChatSystem.core.conversation import ConversationManager
+from ChatSystem.interface.cli import ChatCLI
 from ChatSystem.tools.tool_result import ToolExecutionResult, ToolStatus
 from agents.agent_manager import AgentManager, AgentType
 from agents.task_executor.executor import AgentExecutor
@@ -354,3 +357,63 @@ class TestConfiguredModel:
         engine = _engine([_plan(_step(1, "Work")), "ok"], model_name="gpt-4o-mini")
         _run(engine, model="o3-mini")
         assert [r["model"] for r in engine.client.requests] == ["o3-mini", "o3-mini"]
+
+
+class TestTraceToolOutputs:
+    def test_trace_shows_no_output_for_a_tool_that_never_ran(self):
+        engine = _engine(
+            [_plan(_step(1, "Count TODOs", tool="todos")), "I guess 3"],
+            tools={"todos": lambda arguments: _result(stdout="17")},
+        )
+        _, executor = _run(engine)
+        assert "todos" not in executor.get_reasoning_trace(include_metadata=True)
+
+    def test_trace_shows_every_result_the_tools_returned(self):
+        def todos(arguments):
+            if arguments["path"] == "wrong":
+                return _result(ToolStatus.ERROR, error_message="bad path")
+            return _result(stdout="17 found")
+
+        engine = _engine(
+            [_plan(_step(1, "Count TODOs")), [("todos", {"path": "wrong"})],
+             [("todos", {"path": "right"})], "There are some TODOs.", "DONE"],
+            tools={"todos": todos},
+        )
+        _, executor = _run(engine)
+        trace = executor.get_reasoning_trace(include_metadata=True)
+        assert "bad path" in trace
+        assert "17 found" in trace
+
+    def test_cli_shows_tool_output_with_brackets_literally(self, tmp_path, monkeypatch):
+        # Rich reads [..] as markup: "[/b]" raised out of the display and ended
+        # the chat, "[red]" vanished.
+        diff = "- hello\n+ [red]hello[/red] [/b] C:\\\\[dir]"
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+        cli = ChatCLI(settings=Settings(
+            openai_api_key="task-agents-test-key", stream_responses=False,
+            history_file=str(tmp_path / "history.json")))
+        cli.console = Console(file=io.StringIO(), width=200)
+        cli.chat_engine.client = _ScriptedClient(
+            [_plan(_step(1, "Compare")), [("compare_files", {})], "They differ."])
+        cli.chat_engine.tool_executor = lambda name, arguments: _result(stdout=diff)
+        cli.agent.execute_task("compare all files", use_planning=True)
+
+        cli.handle_command("/show_reasoning")
+        shown = cli.console.file.getvalue()
+        assert json.dumps(diff) in shown
+        assert "Error retrieving" not in shown
+
+    def test_cli_survives_brackets_in_a_trace_error(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        cli = ChatCLI(settings=Settings(
+            openai_api_key="task-agents-test-key", history_file=str(tmp_path / "history.json")))
+        cli.console = Console(file=io.StringIO(), width=200)
+
+        class _BrokenAgent:
+            def get_reasoning_trace(self, include_metadata):
+                raise ValueError("bad tag [/b]")
+
+        cli.agent = _BrokenAgent()
+        cli.display_reasoning_trace()
+        assert "bad tag [/b]" in cli.console.file.getvalue()

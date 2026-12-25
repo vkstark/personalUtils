@@ -378,7 +378,11 @@ When executing tasks:
             turn_error, partial_answer = self._detect_turn_failure(
                 result, bool(new_tool_messages))
 
+            # Trace what the tools returned, not the model's account of it.
             payloads = [self._parse_tool_payload(m) for m in new_tool_messages]
+            for message, payload in zip(new_tool_messages, payloads):
+                self.reasoner.add_tool_output(
+                    message.name or "unknown", payload or message.content)
             manual_actions = [
                 str(p.get("error") or "manual action required")
                 for p in payloads if p.get("requires_manual_action")
@@ -431,8 +435,6 @@ When executing tasks:
                         f"   ⚠️  {failure[:300]} (then retried)" for failure in recovered
                     )
                 self.reasoner.add_observation(f"Step {step.step_number} completed")
-                if step.tool_needed:
-                    self.reasoner.add_tool_output(step.tool_needed, result)
 
         except Exception as e:
             error_msg = str(e)
