@@ -153,7 +153,7 @@ class BulkRename:
 
             elif mode == RenameMode.REGEX:
                 # Regex replacement
-                pattern = kwargs.get('pattern', '')
+                pattern = kwargs.get('regex', '')
                 replace = kwargs.get('replace', '')
                 new_name = re.sub(pattern, replace, old_name)
 
@@ -206,8 +206,7 @@ class BulkRename:
 
             elif mode == RenameMode.REMOVE:
                 # Remove pattern
-                pattern = kwargs.get('pattern', '')
-                new_name = old_name.replace(pattern, '')
+                new_name = old_name.replace(kwargs.get('text', ''), '')
 
             else:
                 return None
@@ -280,7 +279,11 @@ class BulkRename:
             return False, str(e)
 
     def rename(self, path: str, mode: RenameMode, pattern: Optional[str] = None, **kwargs) -> int:
-        """Perform bulk rename operation"""
+        """Perform bulk rename operation.
+
+        pattern is a glob selecting the files. REGEX mode takes its expression as
+        regex= and REMOVE mode the text to remove as text=.
+        """
         # Reset statistics
         for key in self.stats:
             self.stats[key] = 0
@@ -620,6 +623,7 @@ Examples:
 
     # Build kwargs based on mode
     kwargs = {}
+    file_glob = args.pattern
     if mode == RenameMode.REPLACE:
         if not args.find:
             print("Error: --find is required for replace mode", file=sys.stderr)
@@ -631,7 +635,9 @@ Examples:
         if not args.pattern:
             print("Error: --pattern is required for regex mode", file=sys.stderr)
             sys.exit(1)
-        kwargs['pattern'] = args.pattern
+        # Here -p is the expression, so it can't select files as well
+        file_glob = None
+        kwargs['regex'] = args.pattern
         kwargs['replace'] = args.replace or ''
 
     elif mode == RenameMode.SEQUENTIAL:
@@ -667,7 +673,7 @@ Examples:
         if not args.find:
             print("Error: --find is required for remove mode", file=sys.stderr)
             sys.exit(1)
-        kwargs['pattern'] = args.find
+        kwargs['text'] = args.find
 
     # Process each file/directory
     try:
@@ -677,7 +683,7 @@ Examples:
                 print(f"Warning: {target} does not exist, skipping", file=sys.stderr)
                 continue
 
-            renamed = renamer.rename(target, mode, args.pattern, **kwargs)
+            renamed = renamer.rename(target, mode, file_glob, **kwargs)
             total_renamed += renamed
 
         sys.exit(0 if total_renamed > 0 or args.dry_run else 1)
