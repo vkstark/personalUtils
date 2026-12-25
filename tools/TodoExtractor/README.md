@@ -140,6 +140,7 @@ several-line comments (`/* */`, `<!-- -->`, `=begin`/`=end`) and Python docstrin
 - **P2 (Important)**: HACK, DEPRECATED
 - **P1 (Normal)**: TODO, OPTIMIZE, REFACTOR, REVIEW
 - **P0 (Info)**: NOTE
+- Custom tags given with `--tags` are P1
 
 ### Override with Tags
 ```python

@@ -195,3 +195,19 @@ class TestExtensions:
         (tmp_path / "LEGACY.C").write_text("/* FIXME: port this */\n")
 
         assert [t.text for t in scan(tmp_path)] == ["port this"]
+
+
+class TestTagSelection:
+    """--tags selects tags; it must not change how urgent they are."""
+
+    def test_selected_tags_keep_their_priority(self, tmp_path):
+        (tmp_path / "a.py").write_text("# TODO: one\n# FIXME: two\n# IDEA: three\n")
+
+        result = run(tmp_path, "--tags", "TODO", "FIXME", "IDEA", "--group-by", "priority",
+                     "--no-line-numbers")
+
+        report = result.stdout[result.stdout.index("Priority 3"):].split("\n")
+        assert [line.strip() for line in report if line.strip()] == [
+            "Priority 3 (1 items)", "[FIXME] [P3] two",
+            "Priority 1 (2 items)", "[TODO] one", "[IDEA] three",
+        ]
