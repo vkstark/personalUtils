@@ -216,6 +216,9 @@ class SnippetManager:
         # Start with title-based ID
         base_id = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')
 
+        # Titles without ASCII letters or digits, e.g. in Hindi or Japanese, leave nothing
+        base_id = base_id or 'snippet'
+
         # Ensure uniqueness
         if base_id not in self.snippets:
             return base_id
