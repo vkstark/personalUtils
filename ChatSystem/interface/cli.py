@@ -12,7 +12,7 @@ import stat
 import sys
 import logging
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.markup import escape
@@ -25,7 +25,7 @@ from pydantic import ValidationError
 
 from ..core.config import VALID_MODELS, Settings, get_settings
 from ..core.chat_engine import ChatEngine
-from ..core.conversation import ConversationManager
+from ..core.conversation import ConversationManager, Message
 from ..core import sessions
 from ..tools.tool_registry import ToolRegistry
 from agents.agent_manager import AgentManager, AgentType
@@ -46,6 +46,48 @@ def _more_input_waiting() -> bool:
         return sys.stdin.isatty() and bool(select.select([sys.stdin], [], [], 0.1)[0])
     except (OSError, ValueError):
         return False  # Windows can only select() on sockets
+
+
+# What /file asks by default. The Transcript Analyzer answers it with its full
+# analysis, and any other question with just an answer.
+_ANALYZE_FILE = "Analyze this file"
+
+
+def _split_path(arg: str) -> Tuple[str, str]:
+    """Split "<path> [text]"; the path may be quoted if it contains spaces."""
+    arg = arg.strip()
+    if arg[0] in "\"'" and arg.find(arg[0], 1) > 0:
+        end = arg.find(arg[0], 1)
+        return arg[1:end], arg[end + 1:].strip()
+    try:
+        if Path(arg).expanduser().is_file():
+            return arg, ""  # unquoted path with spaces and no text after it
+    except (OSError, RuntimeError):
+        pass  # e.g. too long to be a name: a path followed by a long question
+    path, _, rest = arg.partition(" ")
+    return path, rest.strip()
+
+
+def _read_text(path: Path, max_bytes: int) -> str:
+    """Read a text file in any common encoding. Raises OSError or ValueError."""
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("it is a folder or device, not a file")
+    if info.st_size > max_bytes:
+        raise ValueError("the file is far larger than the context window")
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16", errors="replace")
+    elif b"\0" in data or data.startswith(b"%PDF"):
+        raise ValueError("not a text file")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("cp1252", errors="replace")
+    if not text.strip():
+        raise ValueError("the file is empty")
+    return text
 
 
 class ChatCLI:
@@ -115,6 +157,7 @@ Type your message or try these commands:
 - `/agents` - List available agents
 - `/agent` - Switch agent
 - `/tools` - List available tools
+- `/file` - Send a file to the agent
 - `/session` - Manage named conversation sessions
 - `/stats` - Show usage statistics
 - `/health` - Tool health dashboard
@@ -145,6 +188,7 @@ Type your message or try these commands:
             ("/show_reasoning", "Display reasoning trace from last task"),
             ("/summarize", "Manually trigger conversation summarization"),
             ("/clear", "Clear conversation history"),
+            ("/file <path> [question]", "Send a text file to the agent, with a question about it"),
             ("/export [file]", "Export conversation to file (.json, .md or .txt)"),
             ("/model [name]", "Show or change the model"),
             ("/exit or /quit", "Exit the chat"),
@@ -741,6 +785,9 @@ Type your message or try these commands:
                 self.chat_engine.reset()
                 self.console.print("[green]✓[/green] Conversation cleared!")
 
+        elif base_cmd == "/file":
+            self.send_file(cmd_arg)
+
         elif base_cmd == "/export":
             self.export_conversation(cmd_arg)
 
@@ -778,6 +825,113 @@ Type your message or try these commands:
             if not _more_input_waiting():
                 return "\n".join(lines)
 
+    def take_turn(self, message: str, attachment: Optional[str] = None) -> None:
+        """Send one user message to the active agent and show its answer."""
+        # Route the turn through the active agent's primary method
+        # (e.g. the task_executor runs its full plan→reason→act loop).
+        # Agent methods return a complete response string, so we show a
+        # spinner while it works, then render the Markdown result.
+        self.console.print()
+        agent_info = self.agent_manager.get_agent_info(
+            self.agent_manager.current_agent_type
+        )
+        self.console.print(
+            f"[bold cyan]🤖 {agent_info.get('name', 'Assistant')}:[/bold cyan]"
+        )
+
+        with self.console.status("[cyan]Working...", spinner="dots"):
+            response = self._ask_agent(message, attachment)
+
+        self.console.print(
+            Markdown(response or "", code_theme=self.cli_config["theme"])
+        )
+
+        # Optional per-response context footer (cli.show_token_usage)
+        if self.cli_config.get("show_token_usage"):
+            usage = self.conversation.get_context_window_usage()
+            self.console.print(
+                f"[dim]Context: {usage['total_tokens']:,}/{usage['max_tokens']:,} "
+                f"({usage['usage_percent']:.1f}%)[/dim]"
+            )
+
+    def _ask_agent(self, message: str, attachment: Optional[str]) -> str:
+        if attachment is None:
+            return self.agent_manager.dispatch(message)
+
+        earlier = list(self.conversation.messages)
+        try:
+            if self.agent_manager.current_agent_type is not AgentType.TASK_EXECUTOR:
+                if isinstance(self.agent, TranscriptAnalyzer):
+                    if message == _ANALYZE_FILE:
+                        return self.agent_manager.dispatch(attachment)
+                    return self.agent.answer_about(message, attachment)
+                return self.agent_manager.dispatch(f"{message}\n\n{attachment}")
+            # The executor decides whether to plan from the wording of the
+            # request. Keep the file out of that text, or any file containing
+            # "first" or "all" would turn a question into a multi-step plan.
+            if not self._is_loaded(attachment):
+                self.conversation.add_message(role="user", content=attachment)
+            return self.agent_manager.dispatch(message)
+        except BaseException:  # includes Ctrl-C
+            self._discard_unanswered(earlier)
+            raise
+
+    def send_file(self, arg: Optional[str] = None):
+        """Handle /file <path> [question]: put a text file in front of the agent"""
+        if not arg:
+            self.console.print("[red]Usage:[/red] /file <path> [question]   (quote a path that contains spaces)")
+            return
+        name, question = _split_path(arg)
+        path = Path(name)
+        try:
+            path = path.expanduser()
+            text = _read_text(path, max_bytes=self.conversation.max_tokens * 16)
+        except (OSError, RuntimeError, ValueError) as e:  # RuntimeError: "~nobody/"
+            reason = getattr(e, "strerror", None) or str(e)
+            self.console.print(f"[red]Cannot read {escape(str(path))}:[/red] {escape(reason)}")
+            return
+
+        attachment = f"[File: {path.name}]\n{text}"
+        loaded = self._is_loaded(attachment)
+        tokens = 0 if loaded else len(self.conversation.encoding.encode_ordinary(text))
+        free = self.conversation.get_context_window_usage()["remaining_tokens"] - self.settings.max_tokens
+        if tokens > free:
+            self.console.print(
+                f"[red]{escape(path.name)} is too large:[/red] {tokens:,} tokens, but only {max(free, 0):,} "
+                "are left for it. Use /clear or /summarize to make room, or send a smaller part."
+            )
+            return
+
+        if not question:
+            question = Prompt.ask(f"What about {escape(path.name)}?", default=_ANALYZE_FILE)
+        size = "already in this conversation" if loaded else f"{tokens:,} tokens"
+        self.console.print(f"[dim]Sending {escape(path.name)} ({size})[/dim]")
+        self.take_turn(question, attachment=attachment)
+
+    def _is_loaded(self, attachment: str) -> bool:
+        """Whether the Task Executor's conversation already holds this file."""
+        return self.agent_manager.current_agent_type is AgentType.TASK_EXECUTOR and any(
+            m.role == "user" and m.content == attachment for m in self.conversation.messages
+        )
+
+    def _discard_unanswered(self, earlier: List[Message]) -> None:
+        """Take a failed turn back out of the conversation, unless it got a reply.
+
+        A file left behind would be paid for with every later message, and could
+        leave no room to send it again.
+        """
+        known = {id(m) for m in earlier}
+        added = [m for m in self.conversation.messages if id(m) not in known]
+        if any(m.role in ("assistant", "tool") for m in added):
+            return
+        unanswered = {id(m) for m in added if m.role == "user"}
+        self.conversation.messages = [
+            m for m in self.conversation.messages if id(m) not in unanswered
+        ]
+        self.conversation._reset_state()
+        if self.conversation.auto_save:
+            self.conversation._save_history()
+
     def run(self) -> None:
         """Run the interactive chat loop"""
 
@@ -800,32 +954,7 @@ Type your message or try these commands:
                         break
                     continue
 
-                # Route the turn through the active agent's primary method
-                # (e.g. the task_executor runs its full plan→reason→act loop).
-                # Agent methods return a complete response string, so we show a
-                # spinner while it works, then render the Markdown result.
-                self.console.print()
-                agent_info = self.agent_manager.get_agent_info(
-                    self.agent_manager.current_agent_type
-                )
-                self.console.print(
-                    f"[bold cyan]🤖 {agent_info.get('name', 'Assistant')}:[/bold cyan]"
-                )
-
-                with self.console.status("[cyan]Working...", spinner="dots"):
-                    response = self.agent_manager.dispatch(user_input)
-
-                self.console.print(
-                    Markdown(response or "", code_theme=self.cli_config["theme"])
-                )
-
-                # Optional per-response context footer (cli.show_token_usage)
-                if self.cli_config.get("show_token_usage"):
-                    usage = self.conversation.get_context_window_usage()
-                    self.console.print(
-                        f"[dim]Context: {usage['total_tokens']:,}/{usage['max_tokens']:,} "
-                        f"({usage['usage_percent']:.1f}%)[/dim]"
-                    )
+                self.take_turn(user_input)
 
             except KeyboardInterrupt:
                 self.console.print("\n\n[yellow]Interrupted. Use /exit to quit properly.[/yellow]\n")
