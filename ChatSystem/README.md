@@ -124,6 +124,8 @@ print(agent.get_reasoning_trace())
 | `/model` | View current model |
 | `/exit` | Exit the chat |
 
+Text pasted over several lines is sent as one message: paste it, then press Enter.
+
 ### Exporting a conversation
 
 `/export` asks for a file name; the extension picks the format:

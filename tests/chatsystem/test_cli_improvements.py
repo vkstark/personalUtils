@@ -199,3 +199,51 @@ class TestExport:
         text = (env.work / "chat.txt").read_text(encoding="utf-8")
         assert text.startswith("[SYSTEM]")
         assert "[USER]" in text and "hello there" in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+class TestMultiLinePaste:
+    """Pasted text is one message, as seen through a real terminal."""
+
+    @pytest.fixture
+    def terminal(self, monkeypatch):
+        import os
+        import pty
+
+        master, slave = pty.openpty()
+        stdin = os.fdopen(slave, "r", encoding="utf-8")
+        monkeypatch.setattr(sys, "stdin", stdin)
+        yield lambda text: os.write(master, text.encode())
+        stdin.close()
+        os.close(master)
+
+    def _chat(self, cli, terminal, pasted):
+        """Paste, press Enter once the CLI has read it, and collect the turns."""
+        import threading
+        import time
+
+        turns = []
+
+        def answer(text):
+            turns.append(text)
+            terminal("/exit\n")
+            return "ok"
+
+        def press_enter():
+            deadline = time.monotonic() + 20
+            while "Press Enter" not in output(cli) and not turns and time.monotonic() < deadline:
+                time.sleep(0.02)
+            terminal("\n")
+
+        cli.agent_manager.dispatch = answer
+        terminal(pasted)
+        user = threading.Thread(target=press_enter)
+        user.start()
+        cli.run()
+        user.join()
+        return turns
+
+    def test_pasted_lines_become_one_message(self, env, terminal):
+        turns = self._chat(env.build(), terminal, "Alice: hi\nBob: hello\n\nAlice: bye")
+
+        assert turns == ["Alice: hi\nBob: hello\n\nAlice: bye"]
