@@ -4,6 +4,7 @@ ChatCLI - Interactive CLI interface with Rich formatting
 """
 
 import os
+import select
 import sys
 import logging
 from pathlib import Path
@@ -24,6 +25,14 @@ from ..core.conversation import ConversationManager
 from ..core import sessions
 from ..tools.tool_registry import ToolRegistry
 from agents.agent_manager import AgentManager, AgentType
+
+
+def _more_input_waiting() -> bool:
+    """True if the terminal already holds another complete line of input."""
+    try:
+        return sys.stdin.isatty() and bool(select.select([sys.stdin], [], [], 0.1)[0])
+    except (OSError, ValueError):
+        return False  # Windows can only select() on sockets
 
 
 class ChatCLI:
@@ -644,6 +653,31 @@ Type your message or try these commands:
 
         return True
 
+    def _read_message(self) -> str:
+        """Read the user's next message, keeping a multi-line paste in one piece.
+
+        A terminal hands over pasted text line by line, so every line used to
+        become its own turn (and its own paid request).
+        """
+        first = Prompt.ask("[bold green]You[/bold green]")
+        if first.startswith("/") or not _more_input_waiting():
+            return first
+
+        lines = [first]
+        while True:
+            while _more_input_waiting():
+                lines.append(input())
+            # Pasted text rarely ends in a newline, so its last line is still
+            # sitting in the terminal's edit buffer: only Enter completes it.
+            self.console.print(
+                "\n[dim]Multi-line paste received. Press Enter to send, Ctrl-C to discard.[/dim]"
+            )
+            last = input()
+            if last:
+                lines.append(last)
+            if not _more_input_waiting():
+                return "\n".join(lines)
+
     def run(self) -> None:
         """Run the interactive chat loop"""
 
@@ -654,7 +688,7 @@ Type your message or try these commands:
             try:
                 # Get user input
                 self.console.print()
-                user_input = Prompt.ask("[bold green]You[/bold green]")
+                user_input = self._read_message()
 
                 if not user_input.strip():
                     continue
