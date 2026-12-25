@@ -95,6 +95,21 @@ class DuplicateFinder:
                 print(f"Error hashing {filepath}: {e}", file=sys.stderr)
             return ""
 
+    def _drop_repeated_paths(self, files: List[Path]) -> List[Path]:
+        """Keep one entry per file when the scanned paths overlap (e.g. '. ./photos')"""
+        real_dirs: Dict[Path, str] = {}
+        seen = set()
+        result = []
+        for f in files:
+            parent = f.parent
+            if parent not in real_dirs:
+                real_dirs[parent] = os.path.realpath(parent)
+            key = (real_dirs[parent], f.name)
+            if key not in seen:
+                seen.add(key)
+                result.append(f)
+        return result
+
     def _get_files(self, paths: List[str], recursive: bool = True,
                    min_size: int = 0, max_size: Optional[int] = None,
                    extensions: Optional[List[str]] = None,
@@ -135,6 +150,8 @@ class DuplicateFinder:
                         if self.verbose:
                             print(f"Error scanning directory {path}: {e}", file=sys.stderr)
 
+        files = self._drop_repeated_paths(files)
+
         # Filter by size
         if min_size > 0:
             files = [f for f in files if f.stat().st_size >= min_size]
@@ -162,11 +179,21 @@ class DuplicateFinder:
 
         # Group by size first (optimization)
         size_groups = defaultdict(list)
+        seen_inodes = set()
         for filepath in files:
             try:
-                size = filepath.stat().st_size
-                size_groups[size].append(str(filepath))
+                info = filepath.stat()
+                size = info.st_size
                 self.stats['total_files'] += 1
+                # Hard links are one file on disk under several names: they waste
+                # no space, and deleting one frees nothing. (st_ino is 0 where the
+                # filesystem has no such notion.)
+                if info.st_ino:
+                    inode = (info.st_dev, info.st_ino)
+                    if inode in seen_inodes:
+                        continue
+                    seen_inodes.add(inode)
+                size_groups[size].append(str(filepath))
                 self.stats['total_size'] += size
             except Exception as e:
                 if self.verbose:

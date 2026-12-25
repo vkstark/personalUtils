@@ -303,6 +303,8 @@ display options:
 3. **Clear indicators** `[K]` for kept files, `[D]` for duplicates
 4. **Statistics** before deletion
 5. **Error handling** for locked/protected files
+6. **One file is never its own duplicate**: overlapping paths (`. ./photos`) are
+   scanned once, and hard links to the same data are not reported
 
 ## Performance Tips
 
