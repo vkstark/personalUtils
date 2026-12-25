@@ -411,6 +411,11 @@ strategy_request = f"Based on these insights, what strategic moves should I make
 strategy = futurist.respond(strategy_request)
 ```
 
+The Transcript Analyzer, Trillionaire Futurist and Framework Teacher raise `RuntimeError` when a request
+produces no answer: the model returned nothing, ran out of tokens before answering, was stopped by the
+content filter, or kept asking for tools. A reply cut off at the token limit is returned, ending with a
+note that says so.
+
 Agents can share one `ChatEngine`, or reload the same history file. Requests made by the Transcript
 Analyzer, Trillionaire Futurist and Framework Teacher carry only that agent's own persona. The Task
 Executor does not do this: its requests also carry any other persona in the conversation, so give it its
