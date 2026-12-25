@@ -118,3 +118,62 @@ class TestOSeriesRequests:
         other = make_engine(reply("done"))
         ask(other, model="gpt-4o", stream=False)
         assert other.client.requests[0]["parallel_tool_calls"] is False
+
+
+def broken_stream(*chunks):
+    yield from chunks
+    raise ConnectionError("connection dropped")
+
+
+class TestFailedTurn:
+    @pytest.mark.parametrize("stream", [True, False])
+    def test_oversized_message_does_not_poison_later_turns(self, stream, tmp_path):
+        path = tmp_path / "history.json"
+        conv = ConversationManager(history_file=str(path))
+        engine = make_engine(
+            ValueError("maximum context length exceeded"),
+            [chunk(content="hello")] if stream else reply("hello"),
+            conversation=conv,
+        )
+
+        with pytest.raises(ValueError, match="maximum context length"):
+            ask(engine, "HUGE LOG " * 1000, stream=stream)
+        assert "HUGE LOG" not in path.read_text(encoding="utf-8")
+
+        assert ask(engine, "hi", stream=stream) == "hello"
+        assert "HUGE LOG" not in str(engine.client.requests[-1]["messages"])
+        assert history(engine) == [("user", "hi"), ("assistant", "hello")]
+        # Running totals match a recount, and the saved file matches memory
+        assert conv.count_tokens() == conv.count_tokens(conv.messages)
+        assert conv.get_summary()["messages_by_role"]["user"] == 1
+        reloaded = ConversationManager(history_file=str(path))
+        assert reloaded.get_messages() == conv.get_messages()
+
+    def test_dropped_stream_keeps_the_text_already_shown(self):
+        engine = make_engine(broken_stream(chunk(content="The answer "), chunk(content="is 4")))
+        shown = []
+
+        with pytest.raises(ConnectionError):
+            for text in engine.chat("2+2?", stream=True):
+                shown.append(text)
+
+        assert "".join(shown) == "The answer is 4"
+        assert history(engine) == [("user", "2+2?"), ("assistant", "The answer is 4")]
+
+    def test_reader_stopping_early_keeps_the_text_already_shown(self):
+        engine = make_engine([chunk(content="one "), chunk(content="two")])
+        turn = engine.chat("count", stream=True)
+        assert next(turn) == "one "
+        turn.close()
+        assert history(engine) == [("user", "count"), ("assistant", "one ")]
+
+    def test_error_after_a_tool_round_keeps_the_tool_results(self):
+        engine = make_engine(
+            ConnectionError("no route"),
+            [chunk(content="Scanning."), call_chunk("c1")],
+            ConnectionError("no route"),
+        )
+        for _ in range(2):  # fails at once, then again after the tool has run
+            with pytest.raises(ConnectionError):
+                ask(engine, "scan it", stream=True)
+        assert [role for role, _ in history(engine)] == ["user", "assistant", "tool"]
