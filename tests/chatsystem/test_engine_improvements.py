@@ -300,3 +300,36 @@ class TestRunFromAnotherDirectory:
         (scratch / ".env").write_text("MODEL_NAME=gpt-4o-mini\n")
         (scratch / "config.yaml").write_text("tools:\n  enabled: [CodeWhisper]\n")
         assert self.run_probe(project, scratch) == ["sk-project", "gpt-4o-mini", 1, None]
+
+
+class TestUsageStats:
+    def test_streamed_reply_is_counted(self):
+        engine = make_engine([
+            chunk(content="hello"),
+            chunk(finish_reason="stop"),
+            chunk(choices=False, usage=tokens(1000, 500)),
+        ])
+
+        assert ask(engine, stream=True) == "hello"
+
+        assert engine.client.requests[0]["stream_options"] == {"include_usage": True}
+        stats = engine.get_stats()
+        assert (stats["total_input_tokens"], stats["total_output_tokens"]) == (1000, 500)
+        # gpt-4o: $2.50 / $10.00 per 1M tokens
+        assert stats["total_cost"] == pytest.approx(0.0025 + 0.005)
+
+    @pytest.mark.parametrize("stream", [True, False])
+    def test_every_request_of_a_tool_turn_is_counted(self, stream):
+        first = (
+            [call_chunk("c1"), chunk(choices=False, usage=tokens(10, 1))] if stream
+            else reply(calls=["c1"], usage=tokens(10, 1))
+        )
+        engine = make_engine(
+            first, reply(calls=["c2"], usage=tokens(20, 2)), reply("done", usage=tokens(40, 4))
+        )
+
+        ask(engine, stream=stream)
+
+        stats = engine.get_stats()
+        assert stats["total_requests"] == len(engine.client.requests) == 3
+        assert (stats["total_input_tokens"], stats["total_output_tokens"]) == (70, 7)
