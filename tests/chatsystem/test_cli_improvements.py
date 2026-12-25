@@ -140,3 +140,20 @@ class TestBracketedText:
 
         assert exit_info.value.code == 1
         assert "gpt-typo" in capsys.readouterr().out
+
+
+class TestAgentSwitchKeepsConversation:
+    """/agent changes who answers, not what has been said."""
+
+    def test_unsaved_conversation_survives_agent_switch(self, env, type_in):
+        cli = env.build({"conversation": {"auto_save_history": False}})
+        type_in("my deadline is friday", "/agent teacher", "when is it?")
+
+        cli.run()
+
+        last_request = [m.get("content") for m in env.openai.requests[-1]["messages"]]
+        assert "my deadline is friday" in last_request
+        assert not env.history.exists()
+        # Only the new agent's persona is left
+        personas = [c.splitlines()[0] for c in contents(cli) if c.startswith("[Agent Persona:")]
+        assert personas == ["[Agent Persona: framework_teacher]"]
