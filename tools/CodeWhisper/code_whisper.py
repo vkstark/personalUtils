@@ -633,6 +633,14 @@ class PythonAnalyzer:
             complexity_score=complexity_score
         )
     
+    @staticmethod
+    def _average_complexity(analyses: List[FileAnalysis]) -> float:
+        """Mean complexity over all functions and methods"""
+        total = sum(analysis.complexity_score for analysis in analyses)
+        count = sum(len(analysis.functions) + sum(len(cls.methods) for cls in analysis.classes)
+                    for analysis in analyses)
+        return total / max(count, 1)
+    
     def analyze_directory(self, directory: Union[str, Path], pattern: str = "*.py", 
                          exclude_patterns: Union[List[str], None] = None) -> Dict[str, FileAnalysis]:
         """Analyze all Python files in a directory.
@@ -697,9 +705,7 @@ class PythonAnalyzer:
                         self.stats['syntax_errors'] += 1
         
         # Calculate average complexity
-        total_complexity = sum(analysis.complexity_score for analysis in results.values())
-        total_items = sum(len(analysis.functions) + len(analysis.classes) for analysis in results.values())
-        self.stats['avg_complexity'] = total_complexity / max(total_items, 1)
+        self.stats['avg_complexity'] = self._average_complexity(list(results.values()))
         
         return results
     
@@ -1275,8 +1281,7 @@ Examples:
             analyzer.stats['total_functions'] = len(analysis.functions)
             analyzer.stats['total_classes'] = len(analysis.classes)
             analyzer.stats['total_imports'] = len(analysis.imports)
-            analyzer.stats['avg_complexity'] = analysis.complexity_score / max(
-                len(analysis.functions) + len(analysis.classes), 1)
+            analyzer.stats['avg_complexity'] = analyzer._average_complexity([analysis])
             if analysis.syntax_errors:
                 analyzer.stats['syntax_errors'] = 1
         else:

@@ -272,3 +272,15 @@ class TestComplexity:
             "def plain(xs):\n    return list(xs)\n"
         ))[1]["functions"]
         assert [f["complexity"] for f in functions] == [2, 4, 3, 1]
+
+
+class TestAverageComplexity:
+    SIMPLE_CLASS = "class C:\n" + "".join(f"    def m{i}(self):\n        pass\n" for i in range(10))
+
+    def test_methods_count_individually(self, tmp_path):
+        assert analyze(tmp_path, self.SIMPLE_CLASS)[0]["avg_complexity"] == 1.0
+
+    def test_directory_average_is_weighted_by_function(self, tmp_path):
+        (tmp_path / "a.py").write_text(self.SIMPLE_CLASS)
+        (tmp_path / "b.py").write_text("def f(a):\n    if a:\n        pass\n" * 2)
+        assert report(tmp_path)["statistics"]["avg_complexity"] == pytest.approx(14 / 12)
