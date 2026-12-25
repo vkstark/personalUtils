@@ -196,6 +196,14 @@ class ToolExecutor:
                         resolved = None
                     if resolved is not None and _is_secret_file(resolved):
                         return f"Refusing to expose secret file '{value}' via {function_name}"
+        for key, value in args.items():
+            # These lists become argparse nargs='+' values, where an item such as
+            # '--delete' or '--export-json' is parsed as a flag of its own.
+            if isinstance(value, list) and any(str(item).startswith("-") for item in value):
+                return f"Items of '{key}' may not start with '-': {value!r}"
+            # These become bare positionals
+            if key in ("method", "action", "command") and str(value).startswith("-"):
+                return f"Argument '{key}' may not start with '-': {value!r}"
         if function_name == "test_api_endpoint":
             return self._check_url(args.get("url"))
         return None
@@ -288,7 +296,9 @@ class ToolExecutor:
         """
 
         # Build command line arguments based on function
-        # Note: Using list-based arguments with shell=False is secure against injection
+        # Note: list-based arguments with shell=False are secure against shell
+        # injection, but argparse still reads a value starting with '-' as a flag.
+        # So free text goes in as --flag=value or after a '--' separator.
         cmd = [sys.executable, str(script_path)]
 
         if function_name == "analyze_python_code":
@@ -304,9 +314,9 @@ class ToolExecutor:
             cmd.append(args["url"])
             if args.get("headers"):
                 for key, value in args["headers"].items():
-                    cmd.extend(["-H", f"{key}: {value}"])
+                    cmd.append(f"--header={key}: {value}")
             if args.get("data"):
-                cmd.extend(["-d", args["data"]])
+                cmd.append(f"--data={args['data']}")
             cmd.append("--no-color")
 
         elif function_name == "find_duplicate_files":
@@ -351,24 +361,24 @@ class ToolExecutor:
             cmd.append(action)
 
             if action == "add":
-                cmd.extend(["-t", args["title"]])
-                cmd.extend(["-l", args["language"]])
-                cmd.extend(["-c", args["code"]])
+                cmd.append(f"--title={args['title']}")
+                cmd.append(f"--language={args['language']}")
+                cmd.append(f"--code={args['code']}")
                 if args.get("tags"):
                     cmd.extend(["--tags"] + args["tags"])
 
             elif action == "show":
                 # The CLI positional is an exact snippet ID (returned by
                 # list/search), not a title
-                cmd.append(args.get("id", ""))
+                cmd.extend(["--", args.get("id", "")])
 
             elif action == "search":
-                if args.get("query"):
-                    cmd.append(args["query"])
                 if args.get("language"):
-                    cmd.extend(["-l", args["language"]])
+                    cmd.append(f"--language={args['language']}")
                 if args.get("tags"):
                     cmd.extend(["--tags"] + args["tags"])
+                if args.get("query"):
+                    cmd.extend(["--", args["query"]])
 
         elif function_name == "bulk_rename_files":
             # This is complex - requires manual confirmation
@@ -468,7 +478,7 @@ class ToolExecutor:
             if args.get("max_depth") and args["max_depth"] > 0:
                 cmd.extend(["--max-depth", str(args["max_depth"])])
             if args.get("pattern"):
-                cmd.extend(["--pattern", args["pattern"]])
+                cmd.append(f"--pattern={args['pattern']}")
             if args.get("sort_by"):
                 cmd.extend(["--sort", args["sort_by"]])
             if args.get("no_color", True):
