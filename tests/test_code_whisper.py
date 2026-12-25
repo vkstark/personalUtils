@@ -159,3 +159,30 @@ class TestConsole:
         assert proc.stderr.read() == b""
         proc.stderr.close()
         assert proc.wait(timeout=60) == 0
+
+
+class TestStatsOnly:
+    @pytest.fixture
+    def project(self, tmp_path):
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "a.py").write_text("def hello():\n    pass\n")
+        return tmp_path / "src"
+
+    def test_json_stats_are_written_to_the_output_file(self, project, tmp_path):
+        out = tmp_path / "stats.json"
+        assert run(project, "--stats-only", "--format", "json", "-o", out).returncode == 0
+        data = json.loads(out.read_text())
+        assert data["statistics"]["total_functions"] == 1
+        assert "files" not in data
+
+    def test_format_is_honoured_on_stdout(self, project):
+        data = json.loads(run(project, "--stats-only", "--format", "json").stdout)
+        assert data["statistics"]["files_analyzed"] == 1
+        markdown = run(project, "--stats-only", "--format", "markdown").stdout.decode("utf-8")
+        assert "- **Total Functions:** 1" in markdown
+        assert "hello" not in markdown
+
+    def test_terminal_stats_can_be_saved(self, project, tmp_path):
+        out = tmp_path / "stats.txt"
+        assert run(project, "--stats-only", "-o", out).returncode == 0
+        assert "Functions: 1" in out.read_text(encoding="utf-8")
