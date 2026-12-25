@@ -249,9 +249,10 @@ class GitStats:
         self.stats['total_commits'] = len(self.commit_history)
 
         if self.commit_history:
-            # Commits are in reverse chronological order
-            self.stats['last_commit'] = datetime.fromtimestamp(self.commit_history[0]['timestamp'])
-            self.stats['first_commit'] = datetime.fromtimestamp(self.commit_history[-1]['timestamp'])
+            # git log orders by ancestry and commit date, not by the author dates used here
+            timestamps = [commit['timestamp'] for commit in self.commit_history]
+            self.stats['last_commit'] = datetime.fromtimestamp(max(timestamps))
+            self.stats['first_commit'] = datetime.fromtimestamp(min(timestamps))
             self.stats['active_days'] = len(self.daily_commits)
 
     def _analyze_contributors(self):

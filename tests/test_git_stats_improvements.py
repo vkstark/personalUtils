@@ -261,3 +261,16 @@ class TestOnlyProjectCommitsCount:
         git(repo, "notes", "--ref", "ci/build", "add", "-m", "passed")
 
         assert field(run(repo), "Total Commits") == "1"
+
+
+class TestRepositoryDates:
+    def test_first_and_last_commit_do_not_depend_on_log_order(self, repo):
+        """A rebase puts older work on top of newer work; git keeps the author dates"""
+        for day in ("2024-03-01", "2024-06-01", "2024-01-15"):
+            commit(repo, {"a.txt": day}, env={"GIT_AUTHOR_DATE": f"{day}T12:00:00Z"})
+
+        result = run(repo)
+
+        assert field(result, "First Commit") == "2024-01-15"
+        assert field(result, "Last Commit") == "2024-06-01"
+        assert field(result, "Repository Age") == "138 days"
