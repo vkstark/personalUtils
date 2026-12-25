@@ -181,7 +181,9 @@ class TodoExtractor:
         tag_pattern = '|'.join(re.escape(tag) for tag in self.tags.keys())
         flags = 0 if self.case_sensitive else re.IGNORECASE
         self._pattern = re.compile(
-            r'\b(' + tag_pattern + r')\b:?\s*(.+?)(?:\s*\*\/|$)', flags
+            # tag, then any (author) and [P1], then the text
+            r'\b(' + tag_pattern + r')\b((?:\s*(?:\([^)]+\)|\[P[0-9]\]))*)'
+            r'\s*:?\s*(.+?)(?:\s*\*\/|$)', flags
         )
 
         # Precompile author and priority regex patterns
@@ -255,25 +257,24 @@ class TodoExtractor:
         # Search for tags in the line using precompiled pattern
         for match in self._pattern.finditer(line):
             tag = match.group(1).upper()
-            text = match.group(2).strip()
+            attributes = match.group(2)
+            text = match.group(3).strip()
 
-            # Extract author if present (e.g., TODO(john): fix this)
-            author = None
-            author_match = self._author_pattern.search(text)
-            if author_match:
-                author = author_match.group(1)
-                text = text.replace(author_match.group(0), '').strip()
-                if text.startswith(':'):
-                    text = text[1:].strip()
+            # Extract author if present (e.g., TODO(john): fix this). Parentheses
+            # further on belong to the text.
+            author_match = self._author_pattern.search(attributes)
+            author = author_match.group(1) if author_match else None
 
-            # Extract priority if present (e.g., TODO[P1]: high priority)
+            # Extract priority if present (e.g., TODO[P1]: high priority), also
+            # at the end or inside of the text
             priority = self.tags.get(tag, 0)
-            priority_match = self._priority_pattern.search(text)
+            priority_match = self._priority_pattern.search(attributes)
+            if not priority_match:
+                priority_match = self._priority_pattern.search(text)
+                if priority_match:
+                    text = text.replace(priority_match.group(0), '').strip()
             if priority_match:
                 priority = int(priority_match.group(1))
-                text = text.replace(priority_match.group(0), '').strip()
-                if text.startswith(':'):
-                    text = text[1:].strip()
 
             if text:  # Only add if there's actual text
                 todo = TodoItem(tag, text, filepath, line_num, priority, author)
