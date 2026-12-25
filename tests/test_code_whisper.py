@@ -125,3 +125,15 @@ class TestParameters:
         assert "f(a, /, b, *, key)" in out
         assert "m(self, *rest, key)" in out
         assert "n(self, /)" in out
+
+
+class TestPerformance:
+    def test_many_print_calls_finish_quickly(self, tmp_path):
+        # Quadratic behaviour needs over a minute for this; linear needs about a second
+        source = (
+            "def f():\n" + "    print(1)\n" * 20000
+            + "    x = '\u00e9'; print('\u00e9\u00e9',\n        2)\n"
+        )
+        prints = analyze(tmp_path, source)[1]["functions"][0]["prints"]
+        assert len(prints) == 20001
+        assert prints[-1] == "print('\u00e9\u00e9',\n        2)"
