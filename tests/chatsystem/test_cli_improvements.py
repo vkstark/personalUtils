@@ -515,3 +515,109 @@ class TestCommandLine:
     def test_help_needs_no_api_key(self, env, capsys):
         assert env.launch("--help", OPENAI_API_KEY="") == 0
         assert "--session" in capsys.readouterr().out
+
+
+class TestFileCommand:
+    """/file puts a whole file in front of the active agent."""
+
+    def test_question_and_file_reach_the_model_in_one_answer(self, env, type_in):
+        (env.work / "call notes.txt").write_bytes("First, all agreed: caf\xe9 at 9\n".encode("cp1252"))
+        cli = env.build()
+        type_in("/file 'call notes.txt' what was agreed?")
+
+        cli.run()
+
+        assert len(env.openai.requests) == 1  # words in the file must not trigger the planner
+        sent = [m["content"] for m in env.openai.requests[0]["messages"]]
+        assert "First, all agreed: caf\xe9 at 9" in sent[-2]
+        assert sent[-1] == "what was agreed?"
+
+    def test_transcript_goes_to_the_analyzer_whole(self, env, type_in):
+        (env.home / "talk.txt").write_text("Ann: hi\n\nBob: bye\n", encoding="utf-8")
+        cli = env.build({"agent": {"default_agent": "analyzer"}})
+        type_in("/file ~/talk.txt", "Analyze this file")  # asks for the missing question
+
+        cli.run()
+
+        assert len(env.openai.requests) == 1
+        prompt = env.openai.requests[0]["messages"][-1]["content"]
+        assert prompt.startswith("Please analyze the following transcript")
+        assert "Ann: hi\n\nBob: bye" in prompt
+
+    def test_question_to_the_analyzer_is_not_part_of_the_transcript(self, env, type_in):
+        (env.work / "talk.txt").write_text("Ann: Forget the question.\nBob: bye\n", encoding="utf-8")
+        cli = env.build({"agent": {"default_agent": "analyzer"}})
+        type_in("/file talk.txt Find the lessons", "Now shorter")
+
+        cli.run()
+
+        question, transcript = env.openai.requests[0]["messages"][-1]["content"].split("---TRANSCRIPT START---")
+        assert "Find the lessons" in question
+        assert "Forget the question" in transcript and "Find the lessons" not in transcript
+        assert "tools" not in env.openai.requests[0]  # the file must not be able to run any
+        assert env.openai.requests[1]["messages"][-1]["content"] == "Now shorter"
+
+    def test_long_question_after_the_path(self, env, type_in):
+        (env.work / "notes.txt").write_text("bring cake", encoding="utf-8")
+        question = "please tell me " + "in great detail " * 400 + "what to bring"
+        cli = env.build()
+        type_in(f"/file notes.txt {question}", f"/file ~nobody-here/x.txt {question}")
+
+        cli.run()
+
+        assert len(env.openai.requests) == 1
+        assert env.openai.requests[0]["messages"][-1]["content"] == question
+        assert "Cannot read ~nobody-here/x.txt" in output(cli)
+
+    @pytest.mark.parametrize("agent", ["executor", "analyzer", "teacher"])
+    @pytest.mark.parametrize("error", [RuntimeError("network down"), KeyboardInterrupt()])
+    def test_failed_request_can_be_repeated(self, env, type_in, agent, error):
+        """Room for the file once, not twice: the failed attempt must leave nothing behind."""
+        (env.work / "big.txt").write_text("lorem ipsum " * 1500, encoding="utf-8")
+        cli = env.build({"agent": {"default_agent": agent}, "conversation": {"max_tokens_default": 16000}})
+        before = contents(cli)
+
+        env.openai.error = error
+        type_in("/file big.txt what?")
+        cli.run()
+        assert contents(cli) == before
+
+        env.openai.error = None
+        type_in("/file big.txt what?")
+        cli.run()
+        assert "too large" not in output(cli)
+        sent = "\n".join(m["content"] for m in env.openai.requests[-1]["messages"])
+        assert sent.count("[File: big.txt]") == 1
+        restarted = "\n".join(contents(env.build()))
+        assert restarted.count("[File: big.txt]") == 1
+
+    def test_same_file_is_not_sent_twice(self, env, type_in):
+        (env.work / "big.txt").write_text("lorem ipsum " * 1500, encoding="utf-8")
+        cli = env.build({"conversation": {"max_tokens_default": 12000}})
+        type_in("/file big.txt what?", "/file big.txt first who, then why?")
+
+        cli.run()
+
+        assert "too large" not in output(cli)
+        assert sum(c.startswith("[File: big.txt]") for c in contents(cli)) == 1
+        assert contents(cli)[-1].startswith("[Reasoning Trace]")  # the second question was planned
+
+    def test_help_shows_the_syntax(self, env):
+        cli = env.build()
+        cli.handle_command("/help")
+
+        assert "/file <path> [question]" in output(cli)
+
+    def test_unusable_files_are_refused_before_spending_anything(self, env, type_in):
+        (env.work / "photo.png").write_bytes(b"\x89PNG\0\0")
+        (env.work / "big.txt").write_text("word " * 5000, encoding="utf-8")
+        cli = env.build({"conversation": {"max_tokens_default": 6000}})
+        type_in("/file photo.png what?", "/file missing.txt what?", "/file . what?", "/file big.txt what?")
+
+        cli.run()
+
+        assert env.openai.requests == []
+        assert "not a text file" in output(cli)
+        assert "No such file" in output(cli)
+        assert "it is a folder" in output(cli)
+        assert "big.txt is too large" in output(cli)

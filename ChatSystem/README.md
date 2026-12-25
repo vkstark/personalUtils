@@ -137,6 +137,7 @@ print(agent.get_reasoning_trace())
 | `/stats` | Show usage statistics (tokens, cost) |
 | `/context` | Show context window usage |
 | `/clear` | Clear conversation history |
+| `/file <path> [question]` | Send a text file to the agent with a question, e.g. `/file ~/calls/acme.txt what did we promise?`. Quote paths with spaces |
 | `/export [file]` | Export conversation to file; asks before overwriting (see [Exporting](#exporting-a-conversation)) |
 | `/model [name]` | Show the model in use, or switch the active agent to another one |
 | `/exit` | Exit the chat |
