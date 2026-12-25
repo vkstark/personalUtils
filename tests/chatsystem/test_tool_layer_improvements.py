@@ -260,3 +260,71 @@ class TestDisabledTools:
     def test_misspelt_name_is_reported(self):
         with pytest.warns(UserWarning, match="Codewhisper.*CodeWhisper"):
             ToolRegistry(enabled_tools=["Codewhisper", "FileDiff"])
+
+
+class TestArgumentsFollowTheSchema:
+    """Models send loosely typed arguments; read them right or say what is wrong."""
+
+    @pytest.fixture
+    def tree(self, tmp_path):
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "top.py").write_text("# TODO: top work\n")
+        (tmp_path / "sub" / "deep.py").write_text("# TODO: deep work\n")
+        return tmp_path
+
+    def test_string_false_is_false(self, tree):
+        result = ToolExecutor().execute("extract_todos", {"path": str(tree), "recursive": "false"})
+        assert "top work" in result.stdout
+        assert "deep work" not in result.stdout
+
+    @pytest.mark.parametrize("extensions", [["py"], ["*.py"], ".py", ".js,.py", '[".py"]', ".py,", '".py"'])
+    def test_extension_spellings_find_the_files(self, tree, extensions):
+        result = ToolExecutor().execute("extract_todos", {"path": str(tree), "extensions": extensions})
+        assert result.status == ToolStatus.SUCCESS, result.error_message
+        assert "Total Items: 2" in result.stdout
+
+    def test_numeric_string_and_null_are_accepted(self, tree):
+        result = ToolExecutor().execute("visualize_directory_tree", {
+            "path": str(tree), "max_depth": "1", "pattern": None, "sort_by": None,
+        })
+        assert result.status == ToolStatus.SUCCESS, result.error_message
+        assert "top.py" in result.stdout and "deep.py" not in result.stdout
+
+    @pytest.mark.parametrize("blank", ["", "  ", ",", "[]", [], [None]])
+    def test_blank_optional_arguments_count_as_omitted(self, tree, blank):
+        (tree / ".env").write_text("A=1\n")  # an extension of "" would match this
+        result = ToolExecutor().execute("extract_todos", {
+            "path": str(tree), "extensions": blank, "keywords": blank, "recursive": "",
+        })
+        assert result.status == ToolStatus.SUCCESS, result.error_message
+        assert "Total Items: 2" in result.stdout
+
+    @pytest.mark.parametrize("tags", ["", [""], "2024", 2024])
+    def test_snippet_search_with_blank_or_numeric_tags(self, tags):
+        executor = ToolExecutor()
+        executor.execute("manage_code_snippets", {
+            "action": "add", "title": "Quick sort", "language": "python", "code": "...", "tags": ["2024"],
+        })
+        found = executor.execute("manage_code_snippets", {"action": "search", "query": "quick", "tags": tags})
+        assert "Quick sort" in (found.stdout or ""), found.error_message
+
+    def test_unknown_argument_is_reported_not_ignored(self, tree):
+        # "tags" is the CLI's name for what the schema calls "keywords"
+        result = ToolExecutor().execute("extract_todos", {"path": str(tree), "tags": ["FIXME"]})
+        assert result.status == ToolStatus.ERROR
+        assert "tags" in result.error_message and "keywords" in result.error_message
+
+    def test_invalid_choice_is_reported_not_replaced(self, tree):
+        result = ToolExecutor().execute("analyze_git_repository", {"repo_path": str(tree), "report_type": "commits"})
+        assert result.status == ToolStatus.ERROR
+        assert "contributors" in result.error_message
+
+    def test_missing_arguments_are_named(self):
+        executor = ToolExecutor()
+        for function, args, missing in [
+            ("extract_todos", {}, "path"),
+            ("compare_files", {"file1": "a", "file2": None}, "file2"),
+            ("manage_code_snippets", {"action": "add", "title": "t"}, "language, code"),
+        ]:
+            result = executor.execute(function, args)
+            assert result.error_message == f"Missing required argument(s) for {function}: {missing}"
