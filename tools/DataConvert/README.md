@@ -136,6 +136,9 @@ XML uses special keys for attributes and text:
 ./data_convert.py data.xml data.json
 ```
 
+Keys become element names, so they must be valid XML names: a key such as
+`First Name` or `2024` is reported as an error instead of producing a broken file.
+
 ### TOML Conversion
 TOML requires dict structure (not lists):
 ```bash

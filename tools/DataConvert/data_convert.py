@@ -11,10 +11,12 @@ import os
 import sys
 import argparse
 import json
+import re
 import csv
 import datetime
 import xml.etree.ElementTree as ET
 import xml.dom.minidom as minidom
+from xml.parsers.expat import ExpatError
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from io import StringIO
@@ -36,6 +38,17 @@ except ImportError:
         TOML_AVAILABLE = True
     except ImportError:
         TOML_AVAILABLE = False
+
+# Element or attribute name (https://www.w3.org/TR/xml/#NT-Name; \w would miss the
+# combining marks many scripts need), optionally with ElementTree's '{namespace}' prefix
+_XML_NAME_START = (
+    ':A-Z_a-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C\u200D'
+    '\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\U00010000-\U000EFFFF'
+)
+_XML_NAME_RE = re.compile(
+    rf'(\{{[^{{}}]*\}})?[{_XML_NAME_START}]'
+    rf'[{_XML_NAME_START}.0-9\u00B7\u0300-\u036F\u203F\u2040\-]*'
+)
 
 # Color codes for terminal output
 class Colors:
@@ -272,30 +285,48 @@ class DataConverter:
 
     def _to_xml(self, data: Any, root_name: str = 'root') -> str:
         """Convert data to XML string"""
-        root = ET.Element(root_name)
+        root = ET.Element(self._xml_name(root_name))
         self._dict_to_xml(data, root)
 
-        if self.pretty:
-            rough_string = ET.tostring(root, encoding='unicode')
-            reparsed = minidom.parseString(rough_string)
-            return reparsed.toprettyxml(indent="  ")
-        else:
-            return ET.tostring(root, encoding='unicode')
+        content = ET.tostring(root, encoding='unicode')
+
+        # ElementTree happily writes characters XML does not allow, so parse it back
+        try:
+            reparsed = minidom.parseString(content)
+        except ExpatError as e:
+            raise ValueError(f"Data cannot be represented as XML: {e}")
+
+        return reparsed.toprettyxml(indent="  ") if self.pretty else content
+
+    def _xml_name(self, key: Any) -> str:
+        """Check that a key can be used as an XML element or attribute name"""
+        name = str(key)
+        if not _XML_NAME_RE.fullmatch(name):
+            raise ValueError(f"Key {name!r} is not a valid XML name; rename it before converting")
+        if not name.isascii():
+            # Python's parser lacks some scripts (e.g. Khmer) that XML has since added
+            try:
+                ET.fromstring(f"<{name.split('}')[-1].replace(':', '_')}/>")
+            except ET.ParseError:
+                raise ValueError(f"Key {name!r} has characters that Python's XML parser "
+                                 "cannot read back; rename it before converting")
+        return name
 
     def _dict_to_xml(self, data: Any, parent: ET.Element):
         """Convert dictionary to XML elements"""
         if isinstance(data, dict):
             for key, value in data.items():
                 if key == '@attributes':
-                    parent.attrib.update(value)
+                    for name, attribute in value.items():
+                        parent.set(self._xml_name(name), attribute)
                 elif key == '@text':
                     parent.text = str(value)
                 elif isinstance(value, list):
                     for item in value:
-                        child = ET.SubElement(parent, key)
+                        child = ET.SubElement(parent, self._xml_name(key))
                         self._dict_to_xml(item, child)
                 else:
-                    child = ET.SubElement(parent, key)
+                    child = ET.SubElement(parent, self._xml_name(key))
                     self._dict_to_xml(value, child)
         elif isinstance(data, list):
             for item in data:

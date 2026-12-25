@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tools.DataConvert.data_convert import DataConverter
+
 SCRIPT = Path(__file__).parent.parent / "tools" / "DataConvert" / "data_convert.py"
 
 
@@ -73,3 +75,51 @@ class TestFailedConversionKeepsOutput:
 
         assert run(temp_dir, "in.json", "out.json").returncode == 1
         assert not (temp_dir / "out.json").exists()
+
+
+class TestWellFormedXml:
+    @pytest.mark.parametrize("option", [[], ["--no-pretty"]])
+    @pytest.mark.parametrize("key", ["First Name", "2024", "", "a>b"])
+    def test_invalid_element_name(self, temp_dir, key, option):
+        (temp_dir / "in.json").write_text(json.dumps({"ok": {key: "x"}}))
+
+        result = run(temp_dir, "in.json", "out.xml", *option)
+
+        assert result.returncode == 1
+        assert f"Key {key!r} is not a valid XML name" in result.stderr
+        assert not (temp_dir / "out.xml").exists()
+
+    def test_invalid_character(self, temp_dir):
+        (temp_dir / "in.json").write_text(json.dumps({"a": "bell \x07"}))
+
+        result = run(temp_dir, "in.json", "out.xml", "--no-pretty")
+
+        assert result.returncode == 1
+        assert "cannot be represented as XML" in result.stderr
+
+    @pytest.mark.parametrize("option", [[], ["--no-pretty"]])
+    def test_names_in_other_scripts(self, temp_dir, option):
+        # Hindi, Tamil, Thai, decomposed e-acute, Arabic with vowel marks, Hebrew with
+        # points, Bengali, Chinese, Japanese, Korean, Russian, Greek
+        names = ["नाम", "பெயர்", "ชื่อ", "cafe\u0301", "اِسم", "שֵׁם", "নাম", "名字", "なまえ",
+                 "이름", "имя", "όνομα"]
+        data = {name: {"@attributes": {name: "a"}, "@text": "x"} for name in names}
+
+        text = convert(temp_dir, json.dumps(data), "in.json", "out.xml", *option)
+
+        assert json.loads(convert(temp_dir, text, "out.xml", "back.json")) == data
+
+    @pytest.mark.parametrize("option", [[], ["--no-pretty"]])
+    def test_name_python_cannot_read_back(self, temp_dir, option):
+        (temp_dir / "in.json").write_text(json.dumps({"ឈ្មោះ": "x"}))
+
+        result = run(temp_dir, "in.json", "out.xml", *option)
+
+        assert result.returncode == 1
+        assert "Key 'ឈ្មោះ' has characters that Python's XML parser cannot read" in result.stderr
+
+    def test_valid_names_still_work(self):
+        data = {"naïve": "1", "a-b.c_d": "2", "{http://x.y}z": {"@attributes": {"id": "3"}}}
+        converter = DataConverter(colors=False)
+
+        assert converter._parse_xml(converter._to_xml(data)) == data
