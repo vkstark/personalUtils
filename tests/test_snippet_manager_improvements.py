@@ -152,3 +152,15 @@ class TestParallelChanges:
         assert [r.returncode for r in results] == [0] * 12
         saved = json.loads(store.read_text())
         assert sorted(int(s["code"]) for s in saved) == list(range(12))
+
+
+class TestGeneratedId:
+    """Every snippet needs an ID that can be typed after show, update and delete."""
+
+    def test_title_without_latin_letters_gets_a_usable_id(self, cli):
+        first = cli("add", "-t", "फ़ाइल पढ़ना", "-l", "python", "-c", "open(p).read()")
+        second = cli("add", "-t", "クイックソート", "-l", "python", "-c", "sorted(x)")
+
+        assert first.stdout.strip().endswith("Added snippet: snippet")
+        assert second.stdout.strip().endswith("Added snippet: snippet-1")
+        assert cli("show", "snippet-1", "--raw").stdout.strip() == "sorted(x)"
