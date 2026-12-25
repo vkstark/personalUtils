@@ -308,6 +308,18 @@ python -m ChatSystem
 [Type your request]
 ```
 
+#### Resuming a task that stopped
+
+When the Task Executor hits a failing step it stops, names the steps it did not
+run, and keeps the plan. Fix the cause (or ask about the error first), then type
+`retry` or `resume`: it continues from the failed step, and finished steps are not
+run again. The same works after interrupting a task with Ctrl+C. A request that
+failed before it had a plan (say, the network was down) is started again.
+
+`retry` always means the last request that failed. The task is forgotten once it
+finishes, another multi-step task starts, or you `/clear` the conversation or
+switch session or agent. From Python, call `executor.resume_task()`.
+
 ### Via Python
 
 ```python

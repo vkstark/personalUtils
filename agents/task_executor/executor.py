@@ -7,7 +7,8 @@ Version 1.2: Planner-backed execution with reasoning traces
 
 import json
 import re
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings
 from ..persona import persona_message
@@ -26,6 +27,14 @@ class _ToolCall(NamedTuple):
 
     def describe_failure(self) -> str:
         return f"{self.name}({self.arguments}) failed: {self.error}"
+
+
+class _UnfinishedTask(NamedTuple):
+    """What `retry` runs, and the point in the conversation it belongs to."""
+
+    resume: Callable[[], str]
+    messages: List
+    last_message: Any  # None if the conversation was still empty.
 
 
 class AgentExecutor:
@@ -48,6 +57,9 @@ class AgentExecutor:
         reasoner (Reasoner): An instance of the reasoner to track the agent's
             thought process.
     """
+
+    # A message consisting only of one of these resumes an unfinished task.
+    RESUME_COMMANDS = ("resume", "retry")
 
     SYSTEM_PERSONA = """You are a task execution agent with access to powerful utilities.
 
@@ -120,6 +132,9 @@ When executing tasks:
         # AgentManager swapping a cached executor's engine (on /agent switch)
         # doesn't leave the planner generating plans against a stale engine.
         self._chat_engine = engine
+        # An unfinished task relies on the results in its own conversation, so
+        # it must not be resumed in another session's.
+        self._unfinished: Optional[_UnfinishedTask] = None
         planner = getattr(self, "planner", None)
         if planner is not None:
             planner.chat_engine = engine
@@ -130,7 +145,8 @@ When executing tasks:
 
         This method serves as the main entry point for the agent. It assesses the
         user's request, decides whether to use a single or multi-step approach,
-        and returns the final result.
+        and returns the final result. After a task stopped early, the request
+        "resume" or "retry" continues it instead (see `resume_task`).
 
         Args:
             user_request (str): The user's request or task description.
@@ -140,6 +156,21 @@ When executing tasks:
         Returns:
             str: The final result or response from the agent.
         """
+
+        if (
+            use_planning is None
+            and self._can_resume()
+            and user_request.strip().lower() in self.RESUME_COMMANDS
+        ):
+            return self.resume_task()
+        return self._start_task(user_request, use_planning)
+
+    def _start_task(self, user_request: str, use_planning: Optional[bool]) -> str:
+        """Run a request that is not a resume command. See `execute_task`."""
+        # `retry` must never fall back to an older task than the last one that
+        # failed, so that one is put aside until this request went well.
+        earlier = self._unfinished if self._can_resume() else None
+        self._unfinished = None
 
         # Clear previous reasoning
         self.reasoner.clear()
@@ -156,9 +187,85 @@ When executing tasks:
         if is_multi_step:
             self.reasoner.add_action("Creating multi-step plan")
             return self._execute_multi_step(user_request)
-        else:
-            self.reasoner.add_action("Executing single-step task")
-            return self._execute_single_step(user_request)
+
+        self.reasoner.add_action("Executing single-step task")
+        conversation = self.chat_engine.conversation
+        prior_ids = {id(m) for m in conversation.messages}
+        with self._restart_on_retry(user_request, use_planning=False):
+            response = self._execute_single_step(user_request)
+        new_messages = [m for m in conversation.messages if id(m) not in prior_ids]
+        tools_ran = any(m.role == "tool" for m in new_messages)
+        if (
+            self._detect_turn_failure(response, tools_ran)[0] is None
+            and not self._sort_tool_failures(new_messages)[0]
+        ):
+            self._unfinished = earlier
+        return response
+
+    def resume_task(self) -> str:
+        """
+        Continues the last task that stopped early.
+
+        A plan continues at the step that failed or was interrupted; finished
+        steps keep their results and are not run again. A request that failed
+        before there was a plan is started again.
+
+        Returns:
+            str: The result of the resumed task (for a plan: its progress and
+            the steps run now), or a note that there is nothing to resume.
+        """
+        unfinished = self._unfinished if self._can_resume() else None
+        self._unfinished = None
+        if unfinished is None:
+            return "Nothing to resume: the last task finished or none was started."
+        return unfinished.resume()
+
+    def _keep_unfinished(self, resume: Callable[[], str]) -> None:
+        """Remember how to resume the current task from this point."""
+        messages = self.chat_engine.conversation.messages
+        last_message = next((m for m in reversed(messages) if m.role != "system"), None)
+        self._unfinished = _UnfinishedTask(resume, messages, last_message)
+
+    def _can_resume(self) -> bool:
+        """
+        Whether there is an unfinished task whose conversation still exists.
+
+        Clearing the history removes the results a plan builds on, and nobody
+        who cleared the chat expects an old task to run.
+        """
+        if self._unfinished is None:
+            return False
+        messages = self.chat_engine.conversation.messages
+        if self._unfinished.last_message is None:
+            # Clearing starts a new list, also when there was nothing in it.
+            return messages is self._unfinished.messages
+        return any(m is self._unfinished.last_message for m in messages)
+
+    @contextmanager
+    def _restart_on_retry(self, user_request: str, use_planning: bool) -> Iterator[None]:
+        """Make `retry` start the request again if the block raises (or Ctrl+C)."""
+        try:
+            yield
+        except BaseException:
+            self._keep_unfinished(lambda: self._start_task(user_request, use_planning))
+            raise
+
+    def _resume_plan(self, plan: TaskPlan) -> str:
+        """Run the steps of a stopped plan that did not finish."""
+        self.reasoner.clear()
+        self.reasoner.add_thought(f"User wants to resume: {plan.goal}")
+        self.reasoner.add_action("Resuming unfinished plan")
+
+        for step in plan.steps:
+            if step.status in ("failed", "running"):
+                step.status = "pending"
+                step.error_message = None
+                step.outputs = None
+            elif step.outputs:
+                # Was reported when the step ran.
+                step.outputs.pop("recovered_failures", None)
+
+        return self._run_plan(plan)
 
     def _needs_planning(self, request: str) -> bool:
         """
@@ -241,8 +348,6 @@ When executing tasks:
             str: The consolidated result of the multi-step execution.
         """
 
-        results = []
-
         # Get available tools
         available_tools = [
             tool.get("function", {}).get("name", "unknown")
@@ -251,18 +356,34 @@ When executing tasks:
 
         # Step 1: Create plan
         self.reasoner.add_thought("Creating structured plan")
-        plan = self.planner.create_plan(request, available_tools, model=self.model)
-
-        # Display plan
-        plan_summary = self.planner.get_plan_summary(plan)
-        results.append(plan_summary)
-        results.append("")
+        with self._restart_on_retry(request, use_planning=True):
+            plan = self.planner.create_plan(request, available_tools, model=self.model)
 
         self.reasoner.add_observation(f"Created plan with {len(plan.steps)} steps")
 
         # Step 2: Execute plan step by step
-        results.append("🚀 Execution:")
-        results.append("")
+        return self._run_plan(plan)
+
+    def _run_plan(self, plan: TaskPlan) -> str:
+        """
+        Runs a plan's pending steps in order, stopping at the first failure.
+
+        Args:
+            plan (TaskPlan): A new plan, or an unfinished one being resumed.
+
+        Returns:
+            str: The plan followed by the result of every step run.
+        """
+        try:
+            return self._run_steps(plan)
+        finally:
+            # Also when an interruption (Ctrl+C in the CLI) unwinds this method.
+            if plan.status != "done":
+                self._keep_unfinished(lambda: self._resume_plan(plan))
+
+    def _run_steps(self, plan: TaskPlan) -> str:
+        """The body of `_run_plan`."""
+        results = [self.planner.get_plan_summary(plan), "", "🚀 Execution:", ""]
 
         plan.status = "running"
         iteration = 0
@@ -295,6 +416,14 @@ When executing tasks:
                 results.append(f"\n❌ Execution failed at step {next_step.step_number}")
                 results.append(f"Error: {next_step.error_message}")
                 results.append(f"\nContext: {next_step.description}")
+                not_run = [s for s in plan.steps if s.status == "pending"]
+                if not_run:
+                    results.append(f"\n⏭️  Not run ({len(not_run)}):")
+                    results.extend(f"- Step {s.step_number}: {s.description}" for s in not_run)
+                results.append(
+                    f"\nSay `retry` to continue from step {next_step.step_number}; "
+                    "finished steps are not run again."
+                )
                 plan.status = "failed"
                 break
 
