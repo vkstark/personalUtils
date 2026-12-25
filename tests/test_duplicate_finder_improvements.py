@@ -62,3 +62,36 @@ class TestSameFileReachedTwice:
         finder = DuplicateFinder(colors=False)
         assert finder.find_by_hash([str(tmp_path)]) == {}
         assert finder.stats["duplicate_size"] == 0
+
+
+class TestSymlinks:
+    """A link to a file is not a copy of it"""
+
+    @pytest.fixture
+    def linked(self, tmp_path):
+        """scan/ holds a real copy and a link to an identical file outside scan/"""
+        outside = write(tmp_path / "usb" / "photo.jpg", "pixels")
+        real = write(tmp_path / "scan" / "real.jpg", "pixels")
+        try:
+            os.symlink(outside, tmp_path / "scan" / "link.jpg")
+        except (OSError, NotImplementedError):
+            pytest.skip("cannot create symlinks here")
+        return tmp_path, real
+
+    @pytest.mark.parametrize("keep", ["first", "last"])
+    @pytest.mark.parametrize("recursive", [[], ["-r"]])
+    def test_link_is_never_kept_instead_of_the_real_file(self, linked, keep, recursive):
+        root, real = linked
+
+        result = run(root, "scan", *recursive, "--delete", "--force", "--keep", keep)
+
+        assert real.exists(), result.stdout
+        assert "No duplicates found" in result.stdout
+
+    def test_link_named_on_the_command_line_is_skipped(self, linked):
+        root, real = linked
+
+        result = run(root, "scan/link.jpg", "scan/real.jpg", "--delete", "--force")
+
+        assert real.exists(), result.stdout
+        assert "Skipping symbolic link" in result.stderr
