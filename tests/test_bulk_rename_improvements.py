@@ -174,3 +174,33 @@ class TestRegexAndRemoveModes:
         box.run("remove", "-f", "old_", "-p", "*.txt", ".")
 
         assert set(box.files()) == {"a.txt", "old_b.log"}
+
+
+class TestSeveralTargetsAreOneOperation:
+    """A shell turns *.jpg into many arguments"""
+
+    def test_sequential_numbers_across_all_arguments(self, box):
+        for name in ("a.jpg", "b.jpg", "c.jpg"):
+            box.write(name)
+
+        result = box.run("sequential", "-t", "photo_{n}", "a.jpg", "b.jpg", "c.jpg")
+
+        assert box.files() == {
+            "photo_001.jpg": "a.jpg", "photo_002.jpg": "b.jpg", "photo_003.jpg": "c.jpg"}
+        assert result.returncode == 0
+
+    def test_one_undo_reverts_all_arguments(self, box):
+        for name in ("a.txt", "b.txt", "c.txt"):
+            box.write(name)
+        box.run("prefix", "--prefix", "x_", "a.txt", "b.txt", "c.txt")
+
+        box.run("--undo")
+
+        assert set(box.files()) == {"a.txt", "b.txt", "c.txt"}
+
+    def test_overlapping_targets_are_renamed_once(self, box):
+        box.write("sub/a.txt")
+
+        box.run("prefix", "--prefix", "x_", "sub", "./sub")
+
+        assert set(box.files()) == {"sub/x_a.txt"}

@@ -13,7 +13,7 @@ import argparse
 import re
 import json
 from pathlib import Path
-from typing import List, Tuple, Optional
+from typing import List, Tuple, Optional, Union
 from datetime import datetime
 from enum import Enum
 
@@ -137,6 +137,18 @@ class BulkRename:
                 result.append(f)
 
         return sorted(result)
+
+    def _collect_files(self, paths: List[str], pattern: Optional[str] = None) -> List[Path]:
+        """Get the files of all targets, each one once even if the targets overlap"""
+        result = []
+        seen = set()
+        for path in paths:
+            for f in self._get_files(path, pattern):
+                key = (os.path.realpath(f.parent), f.name)
+                if key not in seen:
+                    seen.add(key)
+                    result.append(f)
+        return result
 
     def _generate_new_name(self, filepath: Path, mode: RenameMode, **kwargs) -> Optional[str]:
         """Generate new filename based on mode"""
@@ -278,9 +290,11 @@ class BulkRename:
         except Exception as e:
             return False, str(e)
 
-    def rename(self, path: str, mode: RenameMode, pattern: Optional[str] = None, **kwargs) -> int:
-        """Perform bulk rename operation.
+    def rename(self, path: Union[str, List[str]], mode: RenameMode,
+               pattern: Optional[str] = None, **kwargs) -> int:
+        """Perform bulk rename operation on one target or a list of targets.
 
+        A list is one operation: one numbering sequence and one undo step.
         pattern is a glob selecting the files. REGEX mode takes its expression as
         regex= and REMOVE mode the text to remove as text=.
         """
@@ -290,7 +304,8 @@ class BulkRename:
         self.current_operation = []
 
         # Get files
-        files = self._get_files(path, pattern)
+        targets = path if isinstance(path, (list, tuple)) else [path]
+        files = self._collect_files(targets, pattern)
         self.stats['total_files'] = len(files)
 
         if not files:
@@ -675,16 +690,16 @@ Examples:
             sys.exit(1)
         kwargs['text'] = args.find
 
-    # Process each file/directory
+    # Process all targets as one operation
     try:
-        total_renamed = 0
+        targets = []
         for target in args.files:
-            if not os.path.exists(target):
+            if os.path.exists(target):
+                targets.append(target)
+            else:
                 print(f"Warning: {target} does not exist, skipping", file=sys.stderr)
-                continue
 
-            renamed = renamer.rename(target, mode, file_glob, **kwargs)
-            total_renamed += renamed
+        total_renamed = renamer.rename(targets, mode, file_glob, **kwargs) if targets else 0
 
         sys.exit(0 if total_renamed > 0 or args.dry_run else 1)
 

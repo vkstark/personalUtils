@@ -52,6 +52,8 @@ Rename files with sequential numbers:
 # Default: filename_001, filename_002, etc.
 ./bulk_rename.py sequential *.jpg
 
+# All files on the command line share one sequence, and one --undo reverts them all
+
 # Custom template
 ./bulk_rename.py sequential -t "photo_{n}" *.jpg
 
