@@ -1,0 +1,142 @@
+"""
+Behavioural tests for the interactive CLI (ChatSystem/interface/cli.py).
+
+The CLI runs for real against a stubbed OpenAI client, a temp HOME and a temp
+config.yaml; user input is scripted and the Rich output captured.
+"""
+import io
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+import yaml
+from rich.console import Console
+
+sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+
+from ChatSystem.core import chat_engine as ce
+from ChatSystem.core import sessions
+from ChatSystem.core.config import Settings
+from ChatSystem.interface import cli as cli_mod
+
+
+class FakeOpenAI:
+    """Answers every request with `reply`, recording the request parameters."""
+
+    def __init__(self):
+        self.reply = "ok"
+        self.error = None
+        self.requests = []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **params):
+        self.requests.append(params)
+        if self.error:
+            raise self.error
+        part = SimpleNamespace(content=self.reply, tool_calls=None)
+        usage = SimpleNamespace(prompt_tokens=1000, completion_tokens=100)
+        if params.get("stream"):
+            return [SimpleNamespace(choices=[SimpleNamespace(delta=part)], usage=None)]
+        return SimpleNamespace(choices=[SimpleNamespace(message=part)], usage=usage)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    """Temp HOME + working directory, stubbed OpenAI; builds CLIs on request."""
+    home = tmp_path / "home"
+    work = tmp_path / "work"
+    home.mkdir()
+    work.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("OPENAI_API_KEY", "MODEL_NAME", "LOG_FILE", "LOG_LEVEL", "HISTORY_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(sessions, "SESSIONS_DIR", home / ".chatsystem_sessions")
+    openai = FakeOpenAI()
+    monkeypatch.setattr(ce, "OpenAI", MagicMock(return_value=openai))
+    ce.ChatEngine.clear_client_cache()
+
+    def build(config=None, **settings):
+        (work / "config.yaml").write_text(yaml.safe_dump(config or {}), encoding="utf-8")
+        cli = cli_mod.ChatCLI(settings=Settings(openai_api_key="test-key", **settings))
+        cli.console = Console(file=io.StringIO(), width=200)
+        return cli
+
+    yield SimpleNamespace(
+        home=home, work=work, openai=openai, build=build, history=home / ".chatsystem_history.json"
+    )
+    ce.ChatEngine.clear_client_cache()
+
+
+@pytest.fixture
+def type_in(monkeypatch):
+    """Script what the user types; end of script is Ctrl-D."""
+
+    def script(*lines, confirm=True):
+        pending = iter(lines)
+
+        def ask(*args, **kwargs):
+            try:
+                return next(pending)
+            except StopIteration:
+                raise EOFError
+
+        monkeypatch.setattr(cli_mod.Prompt, "ask", ask)
+        monkeypatch.setattr(cli_mod.Confirm, "ask", lambda *a, **k: confirm)
+
+    return script
+
+
+def output(cli):
+    return cli.console.file.getvalue()
+
+
+def contents(cli):
+    return [m.content or "" for m in cli.conversation.messages]
+
+
+class TestBracketedText:
+    """Text from the user, the API or a tool is shown literally, not as Rich markup."""
+
+    def test_api_error_with_brackets_does_not_end_the_chat(self, env, type_in):
+        cli = env.build()
+        env.openai.error = RuntimeError("no such route [/v1/chat]")
+        type_in("hello", "/stats")
+
+        cli.run()
+
+        assert "no such route [/v1/chat]" in output(cli)
+        assert "Usage Statistics" in output(cli)  # the loop went on to the next command
+
+    def test_unknown_command_with_brackets_does_not_end_the_chat(self, env, type_in):
+        cli = env.build()
+        type_in("/[/b]", "/stats")
+
+        cli.run()
+
+        assert "/[/b]" in output(cli)
+        assert "Usage Statistics" in output(cli)
+
+    def test_reasoning_trace_keeps_bracketed_words(self, env, type_in):
+        cli = env.build()
+        type_in("why is [todo] in rows[idx] and [/b]?", "/show_reasoning")
+
+        cli.run()
+
+        assert "why is [todo] in rows[idx] and [/b]?" in output(cli)
+
+    def test_bad_setting_is_named_in_the_fatal_error(self, env, monkeypatch, capsys):
+        cli_mod.get_settings.cache_clear()
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+        monkeypatch.setenv("MODEL_NAME", "gpt-typo")
+        monkeypatch.setattr(sys, "argv", ["ChatSystem"])
+        try:
+            with pytest.raises(SystemExit) as exit_info:
+                cli_mod.main()
+        finally:
+            cli_mod.get_settings.cache_clear()
+
+        assert exit_info.value.code == 1
+        assert "gpt-typo" in capsys.readouterr().out

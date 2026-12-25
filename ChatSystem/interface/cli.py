@@ -284,7 +284,7 @@ Type your message or try these commands:
                 str(metrics.get("total_calls", 0)),
                 rate_display,
                 metrics.get("avg_duration", "N/A"),
-                last_error
+                escape(last_error)
             )
 
         self.console.print(table)
@@ -366,14 +366,14 @@ Type your message or try these commands:
                 f"[cyan]Before:[/cyan] {current_tokens:,} tokens ({usage_percent:.1f}%)\n"
                 f"[cyan]After:[/cyan] {new_usage['total_tokens']:,} tokens ({new_usage['usage_percent']:.1f}%)\n"
                 f"[green]Saved:[/green] {saved_tokens:,} tokens ({saved_percent:.1f}%)\n\n"
-                f"[dim]{summary[:300]}{'...' if len(summary) > 300 else ''}[/dim]",
+                f"[dim]{escape(summary[:300])}{'...' if len(summary) > 300 else ''}[/dim]",
                 title="Summarization Complete",
                 border_style="green"
             )
             self.console.print(panel)
 
         except Exception as e:
-            self.console.print(f"[red]Error during summarization:[/red] {e}")
+            self.console.print(f"[red]Error during summarization:[/red] {escape(str(e))}")
 
     def _build_engine(self, history_file: Optional[str]) -> ChatEngine:
         """Build a ChatEngine on the given history file, tools registered."""
@@ -445,7 +445,7 @@ Type your message or try these commands:
             self.display_sessions()
             return
         if sub not in ("new", "switch", "delete"):
-            self.console.print(f"[red]Unknown subcommand:[/red] {sub}")
+            self.console.print(f"[red]Unknown subcommand:[/red] {escape(sub)}")
             self.console.print("Usage: /session list | new <name> | switch <name> | delete <name>")
             return
         if not name:
@@ -526,7 +526,7 @@ Type your message or try these commands:
         agent_type = AgentManager.parse_agent_type(agent_name)
 
         if not agent_type:
-            self.console.print(f"[red]Unknown agent:[/red] {agent_name}")
+            self.console.print(f"[red]Unknown agent:[/red] {escape(agent_name)}")
             self.console.print("Use [cyan]/agents[/cyan] to see available agents")
             return
 
@@ -553,7 +553,7 @@ Type your message or try these commands:
             self.console.print(f"[dim]{agent_info['description']}[/dim]\n")
 
         except Exception as e:
-            self.console.print(f"[red]Error switching agent:[/red] {str(e)}")
+            self.console.print(f"[red]Error switching agent:[/red] {escape(str(e))}")
 
     def handle_command(self, command: str) -> bool:
         """Handle special commands. Returns True if should continue, False to exit"""
@@ -612,7 +612,7 @@ Type your message or try these commands:
             # Could add model switching here
 
         else:
-            self.console.print(f"[red]Unknown command:[/red] {command}")
+            self.console.print(f"[red]Unknown command:[/red] {escape(command)}")
             self.console.print("Type [cyan]/help[/cyan] for available commands")
 
         return True
@@ -675,10 +675,12 @@ Type your message or try these commands:
                 break
 
             except Exception as e:
-                self.console.print(f"\n[red]Error:[/red] {str(e)}\n")
+                # Escaped: a "[/...]" in the message would raise MarkupError
+                # out of this handler and end the chat.
+                self.console.print(f"\n[red]Error:[/red] {escape(str(e))}\n")
                 if self.settings.log_level == "DEBUG":
                     import traceback
-                    self.console.print(traceback.format_exc())
+                    self.console.print(escape(traceback.format_exc()))
                 continue  # Continue after error
 
 
@@ -707,7 +709,7 @@ def main():
                for err in e.errors() for loc in err.get("loc", ())):
             console.print(_MISSING_KEY_HELP)
         else:
-            console.print(f"\n[red]Fatal Error:[/red] {e}\n")
+            console.print(f"\n[red]Fatal Error:[/red] {escape(str(e))}\n")
         sys.exit(1)
 
     api_key = (settings.openai_api_key or "").strip()
@@ -728,7 +730,7 @@ def main():
         print("\n\nGoodbye! 👋\n")
         sys.exit(0)
     except Exception as e:
-        console.print(f"\n[red]Fatal Error:[/red] {str(e)}\n")
+        console.print(f"\n[red]Fatal Error:[/red] {escape(str(e))}\n")
         sys.exit(1)
 
 
