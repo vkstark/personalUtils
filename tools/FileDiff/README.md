@@ -165,7 +165,7 @@ options:
 
 ## Exit Codes
 
-- `0` - Files are identical (or --check passed)
+- `0` - Files are identical, or differ only in what `-w`, `-b` and `-i` ignore
 - `1` - Files are different
 - `2` - Error occurred
 

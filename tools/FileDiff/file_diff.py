@@ -123,6 +123,14 @@ class FileDiff:
 
         return lines
 
+    def _matcher(self, lines1: List[str], lines2: List[str]) -> difflib.SequenceMatcher:
+        """Match the lines of both files, honoring the ignore options"""
+        return difflib.SequenceMatcher(
+            None,
+            [self._normalize_line(line) for line in lines1],
+            [self._normalize_line(line) for line in lines2]
+        )
+
     def _get_terminal_width(self) -> int:
         """Get terminal width"""
         try:
@@ -146,21 +154,24 @@ class FileDiff:
         for key in self.stats:
             self.stats[key] = 0
 
+        matcher = self._matcher(lines1, lines2)
+
         # Generate diff based on mode
         if mode == DiffMode.UNIFIED:
-            return self._unified_diff(file1, file2, lines1, lines2)
+            return self._unified_diff(file1, file2, lines1, lines2, matcher)
         elif mode == DiffMode.CONTEXT:
-            return self._context_diff(file1, file2, lines1, lines2)
+            return self._context_diff(file1, file2, lines1, lines2, matcher)
         elif mode == DiffMode.SIDE_BY_SIDE:
-            return self._side_by_side_diff(file1, file2, lines1, lines2)
+            return self._side_by_side_diff(file1, file2, lines1, lines2, matcher)
         elif mode == DiffMode.MINIMAL:
-            return self._minimal_diff(file1, file2, lines1, lines2)
+            return self._minimal_diff(file1, file2, lines1, lines2, matcher)
         elif mode == DiffMode.HTML:
-            return self._html_diff(file1, file2, lines1, lines2)
+            return self._html_diff(file1, file2, lines1, lines2, matcher)
         else:
             raise ValueError(f"Unknown diff mode: {mode}")
 
-    def _unified_diff(self, file1: str, file2: str, lines1: List[str], lines2: List[str]) -> str:
+    def _unified_diff(self, file1: str, file2: str, lines1: List[str], lines2: List[str],
+                      matcher: difflib.SequenceMatcher) -> str:
         """Generate unified diff format"""
         output = []
 
@@ -171,40 +182,42 @@ class FileDiff:
         output.append(header)
         output.append("")
 
-        # Generate diff
-        diff = difflib.unified_diff(
-            lines1, lines2,
-            fromfile=file1,
-            tofile=file2,
-            lineterm='',
-            n=self.context_lines
-        )
+        def add_lines(prefix: str, lines: List[str], stat: str, color: str):
+            for line in lines:
+                self.stats[stat] += 1
+                output.append(self._colorize(prefix + line, color))
 
-        # Skip the first two lines (file headers) as we already printed them
-        diff_lines = list(diff)[2:]
+        for group in matcher.get_grouped_opcodes(self.context_lines):
+            # Hunk header
+            old_range = self._unified_range(group[0][1], group[-1][2])
+            new_range = self._unified_range(group[0][3], group[-1][4])
+            output.append(self._colorize(f"@@ -{old_range} +{new_range} @@", Colors.BRIGHT_CYAN + Colors.BOLD))
 
-        for line in diff_lines:
-            if line.startswith('@@'):
-                # Hunk header
-                output.append(self._colorize(line, Colors.BRIGHT_CYAN + Colors.BOLD))
-            elif line.startswith('+'):
-                # Added line
-                self.stats['added_lines'] += 1
-                self.stats['total_changes'] += 1
-                output.append(self._colorize(line, Colors.BRIGHT_GREEN))
-            elif line.startswith('-'):
-                # Deleted line
-                self.stats['deleted_lines'] += 1
-                self.stats['total_changes'] += 1
-                output.append(self._colorize(line, Colors.BRIGHT_RED))
-            else:
-                # Context line
-                self.stats['unchanged_lines'] += 1
-                output.append(self._colorize(line, Colors.DIM))
+            for tag, i1, i2, j1, j2 in group:
+                if tag == 'equal':
+                    add_lines(' ', lines1[i1:i2], 'unchanged_lines', Colors.DIM)
+                    continue
+                add_lines('-', lines1[i1:i2], 'deleted_lines', Colors.BRIGHT_RED)
+                add_lines('+', lines2[j1:j2], 'added_lines', Colors.BRIGHT_GREEN)
+                self.stats['total_changes'] += (i2 - i1) + (j2 - j1)
 
         return '\n'.join(output)
 
-    def _context_diff(self, file1: str, file2: str, lines1: List[str], lines2: List[str]) -> str:
+    def _unified_range(self, start: int, stop: int) -> str:
+        """Format a unified hunk range (an empty one names the line before it)"""
+        length = stop - start
+        if length == 1:
+            return str(stop)
+        return f"{start + 1 if length else start},{length}"
+
+    def _context_range(self, start: int, stop: int) -> str:
+        """Format a context hunk range (an empty one names the line before it)"""
+        if stop - start <= 1:
+            return str(stop)
+        return f"{start + 1},{stop}"
+
+    def _context_diff(self, file1: str, file2: str, lines1: List[str], lines2: List[str],
+                      matcher: difflib.SequenceMatcher) -> str:
         """Generate context diff format"""
         output = []
 
@@ -215,59 +228,47 @@ class FileDiff:
         output.append(header)
         output.append("")
 
-        # Generate diff
-        diff = difflib.context_diff(
-            lines1, lines2,
-            fromfile=file1,
-            tofile=file2,
-            lineterm='',
-            n=self.context_lines
-        )
+        def add_lines(prefix: str, lines: List[str], stat: str, color: str):
+            for line in lines:
+                self.stats[stat] += 1
+                if stat != 'unchanged_lines':
+                    self.stats['total_changes'] += 1
+                output.append(self._colorize(prefix + line, color))
 
-        # Skip the first two lines (file headers)
-        diff_lines = list(diff)[2:]
+        for group in matcher.get_grouped_opcodes(self.context_lines):
+            tags = {opcode[0] for opcode in group}
 
-        in_removed = False
+            # Separator
+            output.append(self._colorize("***************", Colors.BRIGHT_CYAN + Colors.BOLD))
 
-        for line in diff_lines:
-            if line.startswith('***************'):
-                # Separator
-                output.append(self._colorize(line, Colors.BRIGHT_CYAN + Colors.BOLD))
-                in_removed = False
-            elif line.startswith('***'):
-                # Removed section header
-                output.append(self._colorize(line, Colors.BRIGHT_RED + Colors.BOLD))
-                in_removed = True
-            elif line.startswith('---'):
-                # Added section header
-                output.append(self._colorize(line, Colors.BRIGHT_GREEN + Colors.BOLD))
-                in_removed = False
-            elif line.startswith('!'):
-                # Changed line
-                self.stats['modified_lines'] += 1
-                self.stats['total_changes'] += 1
-                if in_removed:
-                    output.append(self._colorize(line, Colors.BRIGHT_RED))
-                else:
-                    output.append(self._colorize(line, Colors.BRIGHT_GREEN))
-            elif line.startswith('- '):
-                # Deleted line
-                self.stats['deleted_lines'] += 1
-                self.stats['total_changes'] += 1
-                output.append(self._colorize(line, Colors.BRIGHT_RED))
-            elif line.startswith('+ '):
-                # Added line
-                self.stats['added_lines'] += 1
-                self.stats['total_changes'] += 1
-                output.append(self._colorize(line, Colors.BRIGHT_GREEN))
-            else:
-                # Context line
-                self.stats['unchanged_lines'] += 1
-                output.append(self._colorize(line, Colors.DIM))
+            # Old section; its lines are left out when it has no changes
+            old_range = self._context_range(group[0][1], group[-1][2])
+            output.append(self._colorize(f"*** {old_range} ****", Colors.BRIGHT_RED + Colors.BOLD))
+            if tags & {'replace', 'delete'}:
+                for tag, i1, i2, _, _ in group:
+                    if tag == 'equal':
+                        add_lines('  ', lines1[i1:i2], 'unchanged_lines', Colors.DIM)
+                    elif tag == 'delete':
+                        add_lines('- ', lines1[i1:i2], 'deleted_lines', Colors.BRIGHT_RED)
+                    elif tag == 'replace':
+                        add_lines('! ', lines1[i1:i2], 'modified_lines', Colors.BRIGHT_RED)
+
+            # New section, likewise
+            new_range = self._context_range(group[0][3], group[-1][4])
+            output.append(self._colorize(f"--- {new_range} ----", Colors.BRIGHT_GREEN + Colors.BOLD))
+            if tags & {'replace', 'insert'}:
+                for tag, _, _, j1, j2 in group:
+                    if tag == 'equal':
+                        add_lines('  ', lines2[j1:j2], 'unchanged_lines', Colors.DIM)
+                    elif tag == 'insert':
+                        add_lines('+ ', lines2[j1:j2], 'added_lines', Colors.BRIGHT_GREEN)
+                    elif tag == 'replace':
+                        add_lines('! ', lines2[j1:j2], 'modified_lines', Colors.BRIGHT_GREEN)
 
         return '\n'.join(output)
 
-    def _side_by_side_diff(self, file1: str, file2: str, lines1: List[str], lines2: List[str]) -> str:
+    def _side_by_side_diff(self, file1: str, file2: str, lines1: List[str], lines2: List[str],
+                           matcher: difflib.SequenceMatcher) -> str:
         """Generate side-by-side diff"""
         output = []
 
@@ -279,9 +280,6 @@ class FileDiff:
         header_line = f"{os.path.basename(file1):<{col_width}} │ {os.path.basename(file2):<{col_width}}"
         output.append(self._colorize(header_line, Colors.BRIGHT_CYAN + Colors.BOLD))
         output.append(self._colorize("─" * term_width, Colors.BRIGHT_CYAN))
-
-        # Generate sequence matcher
-        matcher = difflib.SequenceMatcher(None, lines1, lines2)
 
         for tag, i1, i2, j1, j2 in matcher.get_opcodes():
             if tag == 'equal':
@@ -369,12 +367,10 @@ class FileDiff:
 
         return '\n'.join(output)
 
-    def _minimal_diff(self, file1: str, file2: str, lines1: List[str], lines2: List[str]) -> str:
+    def _minimal_diff(self, file1: str, file2: str, lines1: List[str], lines2: List[str],
+                      matcher: difflib.SequenceMatcher) -> str:
         """Generate minimal diff showing only changes"""
         output = []
-
-        # Generate sequence matcher
-        matcher = difflib.SequenceMatcher(None, lines1, lines2)
 
         for tag, i1, i2, j1, j2 in matcher.get_opcodes():
             if tag == 'equal':
@@ -412,12 +408,19 @@ class FileDiff:
 
         return '\n'.join(output)
 
-    def _html_diff(self, file1: str, file2: str, lines1: List[str], lines2: List[str]) -> str:
+    def _html_diff(self, file1: str, file2: str, lines1: List[str], lines2: List[str],
+                   matcher: difflib.SequenceMatcher) -> str:
         """Generate HTML diff"""
         differ = difflib.HtmlDiff(
             tabsize=self.tab_size,
             wrapcolumn=80
         )
+
+        # HtmlDiff compares raw text, so give it file1's version of ignored differences
+        lines2 = list(lines2)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == 'equal':
+                lines2[j1:j2] = lines1[i1:i2]
 
         html = differ.make_file(
             lines1, lines2,
@@ -428,7 +431,7 @@ class FileDiff:
         )
 
         # Count changes for stats
-        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, lines1, lines2).get_opcodes():
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
             if tag == 'equal':
                 self.stats['unchanged_lines'] += (i2 - i1)
             elif tag == 'delete':
