@@ -18,6 +18,7 @@ from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings
 from ChatSystem.core.conversation import ConversationManager
 from ChatSystem.tools.tool_result import ToolExecutionResult, ToolStatus
+from agents.agent_manager import AgentManager, AgentType
 from agents.task_executor.executor import AgentExecutor
 
 
@@ -246,3 +247,18 @@ class TestStepsWithoutAnAnswer:
         answer = "[Reply cut off at the 5-token limit.] is printed when MAX_TOKENS is too low."
         output, _ = _run(_engine([_plan(_step(1, "Explain the notice")), answer]))
         assert "completed successfully" in output
+
+
+class TestFailedAgentSwitch:
+    def test_previous_agent_keeps_answering(self, tmp_path):
+        config = tmp_path / "config.yaml"
+        config.write_text("agents:\n  framework_teacher:\n    model: gpt-typo\n")
+        manager = AgentManager(
+            settings=Settings(openai_api_key="task-agents-test-key", config_yaml_path=str(config)))
+        manager.set_current_agent(AgentType.TASK_EXECUTOR, chat_engine=_engine(["Hi!"]))
+
+        with pytest.raises(ValueError, match="gpt-typo"):
+            manager.set_current_agent(AgentType.FRAMEWORK_TEACHER, chat_engine=_engine([]))
+
+        assert manager.dispatch("hello") == "Hi!"
+        assert manager.current_agent_type is AgentType.TASK_EXECUTOR
