@@ -123,7 +123,12 @@ class DuplicateFinder:
         for path_str in paths:
             path = Path(path_str)
 
-            if path.is_file():
+            # A symlink holds no data of its own. Counting it as a copy would let
+            # --delete keep the link and remove the only real file, so links to
+            # files are never scanned (a directory given as a link still is).
+            if path.is_symlink() and not path.is_dir():
+                print(f"Skipping symbolic link: {path}", file=sys.stderr)
+            elif path.is_file():
                 files.append(path)
             elif path.is_dir():
                 if recursive:
@@ -136,15 +141,14 @@ class DuplicateFinder:
                             # Fast fallback security check in case start path has excluded parts
                             if any(part in exclude_set for part in filepath.parts):
                                 continue
-                            # os.walk yields broken symlinks among filenames; skip them so the
-                            # stat()-based size filters below can't raise FileNotFoundError
-                            if not filepath.is_file():
+                            # os.walk yields symlinks (broken ones too) among filenames
+                            if filepath.is_symlink() or not filepath.is_file():
                                 continue
                             files.append(filepath)
                 else:
                     try:
                         for entry in os.scandir(path):
-                            if entry.is_file():
+                            if entry.is_file(follow_symlinks=False):
                                 files.append(Path(entry.path))
                     except Exception as e:
                         if self.verbose:

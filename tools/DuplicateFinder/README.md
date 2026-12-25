@@ -305,6 +305,8 @@ display options:
 5. **Error handling** for locked/protected files
 6. **One file is never its own duplicate**: overlapping paths (`. ./photos`) are
    scanned once, and hard links to the same data are not reported
+7. **Symbolic links to files are ignored**, so a link is never kept in place of
+   the real file
 
 ## Performance Tips
 
