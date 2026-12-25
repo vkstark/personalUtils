@@ -7,11 +7,11 @@ Data-driven, proof-based, and operating with trillionaire-level resources and pe
 
 from typing import Optional, Dict, Any
 from ChatSystem.core.chat_engine import ChatEngine
-from ChatSystem.core.config import Settings, get_settings
-from ..persona import persona_message
+from ChatSystem.core.config import Settings
+from ..persona_agent import PersonaAgent
 
 
-class TrillionaireFuturist:
+class TrillionaireFuturist(PersonaAgent):
     """
     An agent that provides strategic guidance from the perspective of a
     trillionaire futurist.
@@ -26,6 +26,8 @@ class TrillionaireFuturist:
         settings (Settings): The application settings.
         max_iterations (int): The maximum number of iterations for the agent.
     """
+
+    AGENT_KEY = "trillionaire_futurist"
 
     SYSTEM_PERSONA = """
 You are a FRAMEWORK ARCHITECT, META-LEARNING ENGINE, and SOVEREIGN SHADOW STRATEGIST
@@ -396,14 +398,7 @@ by upgrading how they think, learn, decide, and build – one framework at a tim
             max_iterations (int, optional): The maximum number of iterations.
                 Defaults to 5.
         """
-        self.chat_engine = chat_engine or ChatEngine()
-        self.settings = settings or get_settings()
-        self.max_iterations = max_iterations
-        self.model = model
-
-        # Set the system persona (idempotent — history may already contain it)
-        self.chat_engine.conversation.ensure_system_message(
-            persona_message("trillionaire_futurist", self.SYSTEM_PERSONA))
+        super().__init__(chat_engine, settings, max_iterations, model)
 
     def respond(self, user_input: str) -> str:
         """
@@ -419,15 +414,7 @@ by upgrading how they think, learn, decide, and build – one framework at a tim
         Returns:
             str: The agent's strategic response.
         """
-        # Use the chat engine to generate response
-        response_gen = self.chat_engine.chat(
-            message=user_input,
-            stream=False,
-            model=self.model or self.settings.get_model_for_task("reasoning")
-        )
-
-        # Consume the iterator (single yield for non-streaming)
-        return "".join(response_gen)
+        return self._ask(user_input, "reasoning")
 
     def analyze_opportunity(self, opportunity_description: str) -> Dict[str, Any]:
         """
@@ -460,13 +447,4 @@ Provide:
 
 Be specific, quantified, and action-oriented."""
 
-        response_gen = self.chat_engine.chat(
-            message=analysis_prompt,
-            stream=False,
-            model=self.model or self.settings.get_model_for_task("reasoning")
-        )
-
-        # Consume the iterator (single yield for non-streaming)
-        response = "".join(response_gen)
-
-        return {"analysis": response}
+        return {"analysis": self._ask(analysis_prompt, "reasoning")}

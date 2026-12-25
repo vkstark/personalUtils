@@ -7,11 +7,11 @@ and transferable mental models that create trillionaire-level capabilities.
 
 from typing import Optional
 from ChatSystem.core.chat_engine import ChatEngine
-from ChatSystem.core.config import Settings, get_settings
-from ..persona import persona_message
+from ChatSystem.core.config import Settings
+from ..persona_agent import PersonaAgent
 
 
-class FrameworkTeacher:
+class FrameworkTeacher(PersonaAgent):
     """
     A framework-based teaching agent that provides mental models and systems
     for developing trillionaire-level skills and capabilities.
@@ -25,6 +25,8 @@ class FrameworkTeacher:
         settings (Settings): The application settings.
         max_iterations (int): The maximum number of iterations for the agent.
     """
+
+    AGENT_KEY = "framework_teacher"
 
     SYSTEM_PERSONA = """
 You are a FRAMEWORK ARCHITECT and META-LEARNING ENGINE.
@@ -506,14 +508,7 @@ You are a FRAMEWORK ENGINE that manufactures better thinkers.
             max_iterations (int, optional): The maximum number of iterations.
                 Defaults to 3.
         """
-        self.chat_engine = chat_engine or ChatEngine()
-        self.settings = settings or get_settings()
-        self.max_iterations = max_iterations
-        self.model = model
-
-        # Set the system persona (idempotent — history may already contain it)
-        self.chat_engine.conversation.ensure_system_message(
-            persona_message("framework_teacher", self.SYSTEM_PERSONA))
+        super().__init__(chat_engine, settings, max_iterations, model)
 
     def teach(self, user_request: str) -> str:
         """
@@ -530,15 +525,7 @@ You are a FRAMEWORK ENGINE that manufactures better thinkers.
         Returns:
             str: The agent's teaching response.
         """
-        # Use the chat engine to generate teaching response
-        response_gen = self.chat_engine.chat(
-            message=user_request,
-            stream=False,
-            model=self.model or self.settings.get_model_for_task("reasoning")
-        )
-
-        # Consume the iterator (single yield for non-streaming)
-        return "".join(response_gen)
+        return self._ask(user_request, "reasoning")
 
     def list_frameworks(self, category: Optional[str] = None) -> str:
         """
@@ -562,14 +549,7 @@ You are a FRAMEWORK ENGINE that manufactures better thinkers.
 3. When to use it
 4. Difficulty level (Beginner/Intermediate/Advanced)"""
 
-        response_gen = self.chat_engine.chat(
-            message=list_prompt,
-            stream=False,
-            model=self.model or self.settings.get_model_for_task("general")
-        )
-
-        # Consume the iterator (single yield for non-streaming)
-        return "".join(response_gen)
+        return self._ask(list_prompt, "general")
 
     def quick_framework(self, skill: str) -> str:
         """
@@ -592,11 +572,4 @@ Just provide:
 
 Be concise - max 200 words."""
 
-        response_gen = self.chat_engine.chat(
-            message=quick_prompt,
-            stream=False,
-            model=self.model or self.settings.get_model_for_task("general")
-        )
-
-        # Consume the iterator (single yield for non-streaming)
-        return "".join(response_gen)
+        return self._ask(quick_prompt, "general")
