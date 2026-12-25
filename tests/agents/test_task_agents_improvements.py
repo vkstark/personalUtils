@@ -417,3 +417,26 @@ class TestTraceToolOutputs:
         cli.agent = _BrokenAgent()
         cli.display_reasoning_trace()
         assert "bad tag [/b]" in cli.console.file.getvalue()
+
+
+class TestQuestionsAreNotPlanned:
+    @pytest.mark.parametrize("message", [
+        "What is the first law of thermodynamics?",
+        "how do I exit vim after saving",
+        "Is Python faster than Ruby at all?",
+        "find android phones under 200 dollars",
+    ])
+    def test_simple_message_takes_one_request(self, message):
+        engine = _engine(["The answer."])
+        assert AgentExecutor(chat_engine=engine).execute_task(message) == "The answer."
+
+    def test_work_requests_are_still_planned(self):
+        executor = AgentExecutor(chat_engine=_engine([]))
+        assert not executor._needs_planning("which file is the first?")
+        for message in (
+            "Rename all files in src",
+            "Is the build broken? Fix all the errors",
+            "What changed today, and then write a summary",
+            "When you are done, email all users",
+        ):
+            assert executor._needs_planning(message), message

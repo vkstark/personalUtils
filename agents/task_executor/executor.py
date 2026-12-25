@@ -173,17 +173,33 @@ When executing tasks:
         Returns:
             bool: True if planning is likely needed, otherwise False.
         """
-        # Multi-word phrases are safe as substrings; single words must match on
-        # word boundaries so 'all' doesn't fire on 'install'/'call', etc.
+        # Match on word boundaries so 'all' doesn't fire on 'install'/'call',
+        # nor 'find and' on 'find android', etc.
         multi_step_phrases = ["and then", "analyze and", "find and", "create and"]
         multi_step_words = [
             "after", "first", "second", "finally", "multiple", "all", "each", "every",
         ]
 
         request_lower = request.lower()
-        if any(phrase in request_lower for phrase in multi_step_phrases):
+        if any(re.search(rf"\b{phrase}\b", request_lower) for phrase in multi_step_phrases):
             return True
+        # In a lone question these words describe the subject ("the first law"),
+        # not a sequence of work. Tools stay available without a plan.
+        if self._is_single_question(request_lower):
+            return False
         return any(re.search(rf"\b{word}\b", request_lower) for word in multi_step_words)
+
+    @staticmethod
+    def _is_single_question(request: str) -> bool:
+        """Whether a lower-cased request is one question and nothing else."""
+        request = request.strip()
+        if re.search(r"[.?!;]\s|\n", request):
+            return False  # More than one sentence: may go on to ask for work.
+        if re.match(r"(?:what|why|who|where|which|how)\b", request):
+            return True
+        return request.endswith("?") and bool(
+            re.match(r"(?:when|is|are|was|were|do|does|did|has|have)\b", request)
+        )
 
     def _execute_single_step(self, request: str) -> str:
         """
