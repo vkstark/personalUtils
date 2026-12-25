@@ -152,3 +152,27 @@ class TestReportInsideProject:
             assert "Total Items: 4" in result.stdout, result.stdout
 
         assert sorted(t.text for t in scan(tmp_path)) == ["Report", "one", "two", "written by hand"]
+
+
+class TestAuthor:
+    """Only parentheses right after the tag name an author."""
+
+    @pytest.mark.parametrize("comment, author, text", [
+        ("TODO: call flush(buffer) before exit", None, "call flush(buffer) before exit"),
+        ("FIXME: breaks (sometimes) on Windows", None, "breaks (sometimes) on Windows"),
+    ])
+    def test_parentheses_in_text_are_kept(self, tmp_path, comment, author, text):
+        self.check(tmp_path, comment, author, text)
+
+    def test_documented_author_formats_still_work(self, tmp_path):
+        self.check(tmp_path, "TODO(john): add retry (see docs)", "john", "add retry (see docs)")
+        self.check(tmp_path, "TODO(john)[P2]: add retry", "john", "add retry")
+        self.check(tmp_path, "TODO[P2](john): add retry", "john", "add retry")
+        self.check(tmp_path, "TODO[P2]: add retry (see docs)", None, "add retry (see docs)")
+
+    @staticmethod
+    def check(tmp_path, comment, author, text):
+        path = tmp_path / "a.py"
+        path.write_text(f"# {comment}\n")
+        (todo,) = scan(path)
+        assert (todo.author, todo.text) == (author, text)
