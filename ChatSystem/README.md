@@ -120,7 +120,7 @@ print(agent.get_reasoning_trace())
 | `/stats` | Show usage statistics (tokens, cost) |
 | `/context` | Show context window usage |
 | `/clear` | Clear conversation history |
-| `/export` | Export conversation to file (see [Exporting](#exporting-a-conversation)) |
+| `/export [file]` | Export conversation to file; asks before overwriting (see [Exporting](#exporting-a-conversation)) |
 | `/model` | View current model |
 | `/exit` | Exit the chat |
 
