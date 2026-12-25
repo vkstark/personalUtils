@@ -119,13 +119,14 @@ Type your message or try these commands:
             ("/show_reasoning", "Display reasoning trace from last task"),
             ("/summarize", "Manually trigger conversation summarization"),
             ("/clear", "Clear conversation history"),
-            ("/export", "Export conversation to file"),
+            ("/export [file]", "Export conversation to file (.json, .md or .txt)"),
             ("/model", "Change model"),
             ("/exit or /quit", "Exit the chat"),
         ]
 
         for cmd, desc in commands:
-            table.add_row(cmd, desc)
+            # Escaped, or Rich takes the "[file]" in a command's syntax for markup
+            table.add_row(escape(cmd), desc)
 
         self.console.print(table)
 
@@ -376,6 +377,21 @@ Type your message or try these commands:
         except Exception as e:
             self.console.print(f"[red]Error during summarization:[/red] {escape(str(e))}")
 
+    def export_conversation(self, filename: Optional[str] = None):
+        """Export the conversation; the file's extension selects the format"""
+        if not filename:
+            filename = Prompt.ask("Export filename", default="conversation.json")
+        path = Path(filename.strip().strip("\"'")).expanduser()
+
+        if path.is_file() and not Confirm.ask(
+            f"{escape(str(path))} already exists. Overwrite?", default=False
+        ):
+            self.console.print("[yellow]Export cancelled.[/yellow]")
+            return
+
+        self.conversation.export_conversation(str(path))
+        self.console.print(f"[green]✓[/green] Exported to {escape(str(path))}")
+
     def _build_engine(
         self, history_file: Optional[str], conversation: Optional[ConversationManager] = None
     ) -> ChatEngine:
@@ -615,10 +631,8 @@ Type your message or try these commands:
                 self.chat_engine.reset()
                 self.console.print("[green]✓[/green] Conversation cleared!")
 
-        elif cmd == "/export":
-            filename = Prompt.ask("Export filename", default="conversation.json")
-            self.conversation.export_conversation(filename)
-            self.console.print(f"[green]✓[/green] Exported to {filename}")
+        elif base_cmd == "/export":
+            self.export_conversation(cmd_arg)
 
         elif cmd == "/model":
             self.console.print(f"\n[cyan]Current model:[/cyan] {self.settings.model_name}")

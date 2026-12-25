@@ -157,3 +157,45 @@ class TestAgentSwitchKeepsConversation:
         # Only the new agent's persona is left
         personas = [c.splitlines()[0] for c in contents(cli) if c.startswith("[Agent Persona:")]
         assert personas == ["[Agent Persona: framework_teacher]"]
+
+
+class TestExport:
+    """/export writes where and what it was asked to, and never clobbers silently."""
+
+    @pytest.fixture
+    def cli(self, env):
+        cli = env.build()
+        cli.conversation.add_message(role="user", content="hello there")
+        return cli
+
+    def test_existing_file_is_not_overwritten_without_consent(self, env, cli, type_in):
+        notes = env.work / "notes.json"
+        notes.write_text("precious", encoding="utf-8")
+
+        type_in("notes.json", confirm=False)
+        cli.handle_command("/export")
+        assert notes.read_text(encoding="utf-8") == "precious"
+        assert "Exported" not in output(cli)
+
+        type_in("notes.json", confirm=True)
+        cli.handle_command("/export")
+        assert "hello there" in notes.read_text(encoding="utf-8")
+
+    def test_filename_can_follow_the_command(self, env, cli, type_in):
+        type_in()
+        cli.handle_command("/export ~/chat.json")
+
+        assert "hello there" in (env.home / "chat.json").read_text(encoding="utf-8")
+
+    def test_help_shows_that_a_filename_can_follow(self, cli):
+        cli.handle_command("/help")
+
+        assert "/export [file]" in output(cli)
+
+    def test_txt_export_is_readable_text(self, env, cli, type_in):
+        type_in("chat.txt")
+        cli.handle_command("/export")
+
+        text = (env.work / "chat.txt").read_text(encoding="utf-8")
+        assert text.startswith("[SYSTEM]")
+        assert "[USER]" in text and "hello there" in text
