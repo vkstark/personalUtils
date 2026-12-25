@@ -12,13 +12,13 @@ import socket
 import ipaddress
 import subprocess
 import time
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Union
 from pathlib import Path
 from urllib.parse import urlparse
 
 from .tool_result import ToolExecutionResult, ToolStatus
 
-# Cap captured subprocess stdout so a single tool call can't exhaust memory,
+# Cap each captured subprocess stream so a single tool call can't exhaust memory,
 # balloon the persisted 0600 history, or blow up OpenAI token spend.
 _MAX_OUTPUT_CHARS = 512 * 1024
 
@@ -88,10 +88,23 @@ def _dotted_extension(ext: str) -> str:
 
 def _child_env() -> Dict[str, str]:
     """A copy of the environment with the parent's secrets removed."""
-    return {
+    env = {
         k: v for k, v in os.environ.items()
         if not any(frag in k.upper() for frag in _SENSITIVE_ENV_FRAGMENTS)
     }
+    # Flush as it goes, so a timeout still has the output produced so far.
+    env["PYTHONUNBUFFERED"] = "1"
+    return env
+
+
+def _cap_output(text: Union[str, bytes, None]) -> str:
+    """Bound captured child output; TimeoutExpired carries it as bytes."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    text = text or ""
+    if len(text) > _MAX_OUTPUT_CHARS:
+        return text[:_MAX_OUTPUT_CHARS] + f"\n... [truncated {len(text) - _MAX_OUTPUT_CHARS} chars]"
+    return text
 
 
 def _failed_despite_exit_code(stdout: str, stderr: str) -> bool:
@@ -603,13 +616,9 @@ class ToolExecutor:
             # Calculate final duration
             duration = time.time() - start_time
 
-            # Bound captured stdout before parsing/persisting it.
-            stdout = result.stdout or ""
-            if len(stdout) > _MAX_OUTPUT_CHARS:
-                stdout = (
-                    stdout[:_MAX_OUTPUT_CHARS]
-                    + f"\n... [truncated {len(result.stdout) - _MAX_OUTPUT_CHARS} chars]"
-                )
+            # Bound captured output before parsing/persisting it.
+            stdout = _cap_output(result.stdout)
+            stderr = _cap_output(result.stderr)
 
             # Try to parse structured payload from stdout
             structured_payload = None
@@ -623,14 +632,14 @@ class ToolExecutor:
             # exit codes as successful CI conventions - see _SUCCESS_EXIT_CODES)
             if result.returncode == 0 or (
                 result.returncode in self._SUCCESS_EXIT_CODES.get(function_name, {0})
-                and not _failed_despite_exit_code(stdout, result.stderr or "")
+                and not _failed_despite_exit_code(stdout, stderr)
             ):
                 status = ToolStatus.SUCCESS
                 error_msg = None
                 error_type = None
             else:
                 status = ToolStatus.ERROR
-                error_msg = result.stderr.strip() if result.stderr else f"Command failed with exit code {result.returncode}"
+                error_msg = stderr.strip() or f"Command failed with exit code {result.returncode}"
                 error_type = "SubprocessError"
 
             # Determine if tool has side effects.
@@ -645,7 +654,7 @@ class ToolExecutor:
             return ToolExecutionResult(
                 status=status,
                 stdout=stdout,
-                stderr=result.stderr,
+                stderr=stderr,
                 structured_payload=structured_payload,
                 duration=duration,
                 tool_name=function_name,
@@ -656,9 +665,11 @@ class ToolExecutor:
                 has_side_effects=has_side_effects
             )
 
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as e:
             return ToolExecutionResult(
                 status=ToolStatus.TIMEOUT,
+                stdout=_cap_output(e.stdout),
+                stderr=_cap_output(e.stderr),
                 tool_name=function_name,
                 duration=time.time() - start_time,
                 command=" ".join(cmd),

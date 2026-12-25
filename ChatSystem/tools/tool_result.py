@@ -125,13 +125,19 @@ class ToolExecutionResult(BaseModel):
         Convert to legacy dict format for backward compatibility.
 
         Returns:
-            Dict containing 'success' and 'result' or 'error' keys
+            Dict containing 'success' and 'result' or 'error' keys. A success
+            that wrote to stderr also has 'warnings'; a failure or timeout that
+            wrote to stdout also has 'output'.
         """
         if self.is_success():
-            return {
+            success: Dict[str, Any] = {
                 "success": True,
                 "result": self.get_output()
             }
+            warnings = (self.stderr or "").strip()
+            if warnings and self.stdout:  # without stdout, stderr is the result itself
+                success["warnings"] = warnings
+            return success
         else:
             # For manual_required status, preserve the message from stdout/structured_payload
             # For errors/timeouts, use error_message
@@ -147,7 +153,10 @@ class ToolExecutionResult(BaseModel):
                     "requires_manual_action": True
                 }
             else:
-                return {
+                failure: Dict[str, Any] = {
                     "success": False,
                     "error": self.error_message or self.stderr or "Unknown error"
                 }
+                if self.stdout and self.stdout.strip():
+                    failure["output"] = self.stdout
+                return failure
