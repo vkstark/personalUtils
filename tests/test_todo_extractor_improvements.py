@@ -1,6 +1,7 @@
 """
 Regression tests for TodoExtractor, run through its command line.
 """
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -115,3 +116,25 @@ class TestExcludeDirs:
             (tmp_path / directory / "a.js").write_text(f"// TODO: in {directory}\n")
 
         assert [t.text for t in scan(tmp_path, exclude_dirs=["vendor/"])] == ["in src"]
+
+
+class TestClosedPipe:
+    """`todo_extractor.py . --export-json f | head` must still write f."""
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
+    def test_export_is_written_when_reader_stops_early(self, tmp_path):
+        source = tmp_path / "a.py"
+        source.write_text("".join(f"# TODO: item {n}\n" for n in range(5000)))
+        export = tmp_path / "todos.json"
+
+        process = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--no-color", str(tmp_path), "--export-json", str(export)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        process.stdout.readline()
+        process.stdout.close()
+        errors = process.stderr.read()
+        process.stderr.close()
+
+        assert process.wait(timeout=30) == 1  # TODOs found
+        assert errors == ""
+        assert len(json.loads(export.read_text())["todos"]) == 5000

@@ -96,6 +96,14 @@ COMMENT_SYNTAX = {
     '.xml': _comment_syntax([], None, _HTML_BLOCK),
 }
 
+def _emit(text: str = ''):
+    """Print to stdout, going on quietly once the reader has gone (`| head`, quitting `less`)"""
+    try:
+        print(text, flush=True)
+    except BrokenPipeError:
+        # Later output, and Python's own flush at exit, must not hit the closed pipe again
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
 class TodoItem:
     """Represents a single TODO/FIXME/etc comment"""
 
@@ -289,7 +297,7 @@ class TodoExtractor:
             self.stats['files_scanned'] += 1
 
             if todos and self.verbose:
-                print(f"  Found {len(todos)} item(s) in {filepath}")
+                _emit(f"  Found {len(todos)} item(s) in {filepath}")
 
         except FileNotFoundError:
             pass  # dangling symlink (e.g. an editor's lock file) or just deleted
@@ -313,7 +321,7 @@ class TodoExtractor:
         if not directory.is_dir():
             raise ValueError(f"Not a directory: {directory}")
 
-        print(self._colorize(f"Scanning: {directory}", Colors.CYAN))
+        _emit(self._colorize(f"Scanning: {directory}", Colors.CYAN))
 
         all_todos = []
 
@@ -477,7 +485,7 @@ class TodoExtractor:
         with open(filepath, 'w', encoding='utf-8') as f:
             json.dump(data, f, indent=2)
 
-        print(f"\n{self._colorize('✓', Colors.GREEN)} Exported to: {filepath}")
+        _emit(f"\n{self._colorize('✓', Colors.GREEN)} Exported to: {filepath}")
 
     def export_markdown(self, filepath: str):
         """Export TODOs to Markdown"""
@@ -513,7 +521,7 @@ class TodoExtractor:
         with open(filepath, 'w', encoding='utf-8') as f:
             f.write('\n'.join(output))
 
-        print(f"\n{self._colorize('✓', Colors.GREEN)} Exported to: {filepath}")
+        _emit(f"\n{self._colorize('✓', Colors.GREEN)} Exported to: {filepath}")
 
 def main():
     """Main function with command line interface"""
@@ -618,10 +626,10 @@ Examples:
         extractor.extract(args.path)
 
         # Show results
-        print(extractor.get_summary())
+        _emit(extractor.get_summary())
 
         if not args.summary_only:
-            print(extractor.get_detailed_report(
+            _emit(extractor.get_detailed_report(
                 group_by=args.group_by,
                 show_line_numbers=not args.no_line_numbers
             ))
@@ -633,7 +641,7 @@ Examples:
         if args.export_md:
             extractor.export_markdown(args.export_md)
 
-        print()  # Final newline
+        _emit()  # Final newline
 
         # Exit with code 1 if TODOs found (for CI/CD). Finding none is only a
         # clean result if everything could be read.
