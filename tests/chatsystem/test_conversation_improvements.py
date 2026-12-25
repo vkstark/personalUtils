@@ -627,5 +627,17 @@ class TestSymlinkedHistory:
         assert backup.read_text() == "{broken"
 
 
+class TestExport:
+    @pytest.mark.parametrize("fmt", ["json", "text"])
+    def test_overwriting_a_public_file_makes_it_private(self, tmp_path, fmt):
+        out = tmp_path / "conversation.out"
+        out.write_text("old")
+        out.chmod(0o644)
+
+        _conv().export_conversation(str(out), format=fmt)
+
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

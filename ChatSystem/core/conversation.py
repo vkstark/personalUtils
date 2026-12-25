@@ -846,6 +846,13 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
     def _open_private_write(filepath: str):
         """Open a file for writing with owner-only (0600) permissions."""
         fd = os.open(filepath, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        # That mode only applies to a new file; tighten an existing one as well
+        # (regular files only: exporting to /dev/stdout must not touch the device).
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            try:
+                os.chmod(fd if os.chmod in os.supports_fd else filepath, 0o600)
+            except OSError as e:
+                print(f"Warning: Could not make {filepath} private: {e}")
         return os.fdopen(fd, "w", encoding="utf-8")
 
     def get_summary(self) -> Dict[str, Any]:
