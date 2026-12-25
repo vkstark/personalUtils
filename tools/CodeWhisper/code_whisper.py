@@ -23,6 +23,9 @@ from dataclasses import dataclass, asdict
 # Never scanned below the given path; each matches one complete path component
 DEFAULT_EXCLUDES = ('__pycache__', '.git', '.venv', 'venv', '*.pyc', '*.pyo')
 
+# match statements only exist on Python 3.10+; isinstance(node, ()) is always False
+_MATCH_CASE = getattr(ast, 'match_case', ())
+
 # Color codes for terminal output
 class Colors:
     RESET = '\033[0m'
@@ -218,8 +221,16 @@ class PythonAnalyzer:
         handled_exceptions = []
 
         for child in self._walk_function_scope(node):
-            if isinstance(child, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+            if isinstance(child, (ast.If, ast.While, ast.For, ast.AsyncFor, ast.IfExp)):
                 complexity += 1
+            elif isinstance(child, ast.comprehension):
+                complexity += 1 + len(child.ifs)
+            elif isinstance(child, _MATCH_CASE):
+                # A bare "case _:" or "case name:" is the else branch, not a decision
+                is_catch_all = (child.guard is None and isinstance(child.pattern, ast.MatchAs)
+                                and child.pattern.pattern is None)
+                if not is_catch_all:
+                    complexity += 1
             elif isinstance(child, ast.ExceptHandler):
                 complexity += 1
                 if child.type:

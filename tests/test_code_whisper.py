@@ -249,3 +249,26 @@ class TestNestedFunctions:
         func = analyze(tmp_path, source)[1]["functions"][0]
         assert func["calls_made"] == ["render"]
         assert func["decorators"] == ["app.route('/')"]
+
+
+class TestComplexity:
+    @pytest.mark.skipif(sys.version_info < (3, 10), reason="match needs Python 3.10")
+    def test_match_cases_count_as_branches(self, tmp_path):
+        func = analyze(tmp_path, (
+            "def f(v):\n"
+            "    match v:\n"
+            "        case 1:\n            return 1\n"
+            "        case [a, b] if a:\n            return 2\n"
+            "        case str() as s:\n            return s\n"
+            "        case _:\n            return 3\n"
+        ))[1]["functions"][0]
+        assert func["complexity"] == 4
+
+    def test_ternaries_and_comprehensions_count(self, tmp_path):
+        functions = analyze(tmp_path, (
+            "def ternary(x):\n    return 1 if x else 2\n"
+            "def comp(xs):\n    return [x for x in xs if x if x > 1]\n"
+            "def nested(xs):\n    return {y: 0 for x in xs for y in x}\n"
+            "def plain(xs):\n    return list(xs)\n"
+        ))[1]["functions"]
+        assert [f["complexity"] for f in functions] == [2, 4, 3, 1]
