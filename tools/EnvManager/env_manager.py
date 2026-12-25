@@ -177,6 +177,9 @@ class EnvManager:
     def create_template(self, filepath: str, output: str,
                        remove_values: bool = True, add_comments: bool = True):
         """Create template from existing .env file"""
+        if os.path.exists(output) and os.path.samefile(filepath, output):
+            raise ValueError(f"Template output would overwrite its input: {filepath}")
+
         variables = self.parse_env_file(filepath)
 
         template_vars = {}
@@ -213,6 +216,12 @@ class EnvManager:
 
         if not source.exists():
             raise ValueError(f"Source file not found: {env_file}")
+        if dest.exists() and dest.samefile(source):
+            raise ValueError(f"Source and target are the same file: {env_file}")
+
+        # Read before backing up: when restoring, the source IS the backup file
+        content = source.read_bytes()
+        mode = source.stat().st_mode & 0o777
 
         # Backup existing file
         if dest.exists() and backup:
@@ -222,7 +231,8 @@ class EnvManager:
                 print(f"Backed up {dest} to {backup_path}")
 
         # Copy new file
-        shutil.copy2(source, dest)
+        dest.write_bytes(content)
+        os.chmod(dest, mode)
 
     def list_vars(self, filepath: str, show_values: bool = True,
                   filter_pattern: Optional[str] = None) -> List[Tuple[str, str]]:

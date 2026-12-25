@@ -120,6 +120,9 @@ ln -s $(pwd)/env_manager.py ~/bin/envman
 # Switch without backup
 ./env_manager.py switch .env.dev --no-backup
 
+# Undo the last switch (swaps .env and .env.backup)
+./env_manager.py switch .env.backup
+
 # Custom target
 ./env_manager.py switch .env.staging -t .env.custom
 ```
