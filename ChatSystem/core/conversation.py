@@ -682,14 +682,22 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
         This method reads the file specified by `self.history_file`, parses
         the JSON content, and populates the `self.messages` list using optimized
         bulk validation. Any exceptions during the loading process are caught
-        and printed as warnings.
+        and printed as warnings, and the unusable file is moved aside so the
+        next save cannot overwrite it.
         """
         try:
-            with open(self.history_file, "r", encoding="utf-8") as f:
+            # utf-8-sig: accept the BOM Windows editors add when saving the file
+            with open(self.history_file, "r", encoding="utf-8-sig") as f:
                 self._disk_signature = self._file_signature(os.fstat(f.fileno()))
-                history_data = json.load(f)
+                raw_text = f.read()
 
-            raw_messages = history_data.get("messages", [])
+            history_data = json.loads(raw_text) if raw_text.strip() else None
+            if not history_data:
+                return
+            if not isinstance(history_data, dict) or "messages" not in history_data:
+                raise ValueError("not a conversation history file")
+
+            raw_messages = history_data["messages"]
             if not raw_messages:
                 return
 
@@ -724,6 +732,24 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
 
         except Exception as e:
             print(f"Warning: Could not load history: {e}")
+            self._set_aside_unloadable_history()
+
+    def _set_aside_unloadable_history(self):
+        """Move a history file that failed to load out of the way of future saves."""
+        if not self.history_file.is_file():
+            return
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        backup = self.history_file.with_name(f"{self.history_file.name}.corrupt-{stamp}")
+        try:
+            with contextlib.suppress(OSError):
+                os.chmod(self.history_file, 0o600)
+            os.rename(self.history_file, backup)
+            print(f"Warning: The original file was kept as {backup}")
+        except OSError as e:
+            # Never overwrite what could not be set aside.
+            self.auto_save = False
+            self._needs_save = False
+            print(f"Warning: Could not set {self.history_file} aside ({e}); this chat will not be saved")
 
     def export_conversation(self, filepath: str, format: str = "json"):
         """

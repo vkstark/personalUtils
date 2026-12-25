@@ -363,6 +363,11 @@ The same conversation is open in two terminals. Whichever saves second continues
 session, named in the warning, so neither overwrites the other. Both stay available through
 `/session switch`.
 
+### "Could not load history"
+The history file is damaged or is not a history file. It is moved to
+`<name>.corrupt-<timestamp>` and the chat starts fresh; repair that copy and move it back
+to restore the conversation.
+
 ### Context Window Full
 Older messages are summarized automatically once usage passes `summarize_threshold`
 (85% by default). Use `/summarize` to do it sooner, or `/clear` to start over.

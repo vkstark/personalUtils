@@ -5,6 +5,7 @@ sessions. Hermetic: stubbed OpenAI client, histories in tmp dirs.
 """
 
 import json
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -233,6 +234,50 @@ class TestCliAfterDivert:
         assert self._turns(cli) == ["A1", "B1"]
         cli.handle_session_command(f"switch {mine}")
         assert self._turns(cli) == ["A1", "A2"]
+
+
+class TestUnloadableHistory:
+    @pytest.mark.parametrize("raw", [
+        b'{"model":"gpt-4o","messages":[{"role":"user","content":"precious',
+        b'{"messages":[{"role":"martian","content":"precious"}]}',
+        b'{"notes":"precious, but not a chat history"}',
+        b'["precious"]',
+        b'\xff\xfe precious',
+    ], ids=["truncated", "unknown-role", "other-json", "json-list", "not-utf8"])
+    def test_file_is_kept_privately(self, tmp_path, raw):
+        path = tmp_path / "hist.json"
+        path.write_bytes(raw)
+        path.chmod(0o644)
+
+        conv = _conv(auto_save=True, history_file=str(path))
+        conv.add_message(role="user", content="new turn")
+
+        others = [p for p in tmp_path.iterdir() if p != path]
+        assert [p.read_bytes() for p in others] == [raw]
+        assert stat.S_IMODE(others[0].stat().st_mode) == 0o600
+        assert _saved(path) == ["new turn"]
+
+    def test_file_that_cannot_be_moved_is_not_overwritten(self, tmp_path, monkeypatch):
+        path = tmp_path / "hist.json"
+        path.write_text("{broken")
+
+        def refuse(*args):
+            raise PermissionError("nope")
+
+        monkeypatch.setattr("ChatSystem.core.conversation.os.rename", refuse)
+        conv = _conv(auto_save=True, history_file=str(path), system_prompt="seed")
+        conv.add_message(role="user", content="new turn")
+
+        assert path.read_text() == "{broken"
+
+    def test_byte_order_mark_is_not_damage(self, tmp_path):
+        path = tmp_path / "hist.json"
+        body = json.dumps({"messages": [{"role": "user", "content": "saved by Notepad"}]})
+        path.write_text(body, encoding="utf-8-sig")
+
+        conv = _conv(auto_save=True, history_file=str(path))
+
+        assert [m.content for m in conv.messages] == ["saved by Notepad"]
 
 
 if __name__ == "__main__":
