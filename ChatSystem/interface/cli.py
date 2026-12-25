@@ -58,7 +58,12 @@ class ChatCLI:
         # Get default agent from config
         agent_config = self.settings.get_agent_config()
         default_agent_name = agent_config.get("default_agent", "task_executor")
-        default_agent_type = AgentManager.parse_agent_type(default_agent_name) or AgentType.TASK_EXECUTOR
+        default_agent_type = AgentManager.parse_agent_type(default_agent_name)
+        if default_agent_type is None:
+            raise ValueError(
+                f"{self.settings.config_yaml_path}: agent.default_agent must be one of "
+                f"{', '.join(t.value for t in AgentType)}, got {default_agent_name!r}"
+            )
 
         # Set current agent
         self.agent_manager.set_current_agent(default_agent_type, chat_engine=self.chat_engine)
