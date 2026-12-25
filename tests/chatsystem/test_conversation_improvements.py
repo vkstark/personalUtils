@@ -521,5 +521,58 @@ class TestClear:
         assert "bluebird" not in path.read_text()
 
 
+class TestRollingSummary:
+    ENDING = "Still open: the deadline is Friday."
+
+    @staticmethod
+    def _summary(conv):
+        (summary,) = [
+            m.content for m in conv.messages if m.content.startswith("[Conversation Summary -")
+        ]
+        return summary
+
+    @pytest.mark.parametrize("length", [400, 1000, 1600, 2000])
+    def test_written_summary_survives_every_automatic_round(self, make_engine, length):
+        conv = _conv(max_tokens=4000)
+        _fill(conv, words=150)
+        written = ("Background. " * 200)[:length - len(self.ENDING)] + self.ENDING
+        engine, _ = make_engine(conv, written)
+        assert conv.summarize_conversation(chat_engine=engine) == written
+        added = 20
+
+        for _ in range(4):
+            _fill(conv, words=150)
+            added += 20
+            assert conv.maybe_auto_summarize() is True
+            summary = self._summary(conv)
+            assert written in summary
+            assert len(summary) < 3200
+            gone = added - sum(m.role != "system" for m in conv.messages)
+            assert summary.startswith(f"[Conversation Summary - {gone} messages compressed]")
+        _assert_state_consistent(conv)
+
+    def test_automatic_notes_drop_the_oldest_first(self):
+        conv = _conv(max_tokens=100000)
+        for topic in ("alpha", "bravo", "charlie", "delta", "echo"):
+            for i in range(12):
+                conv.add_message(role="user", content=f"{topic} {i} " + "word " * 60)
+            conv.summarize_conversation(target_ratio=0.1)
+
+        summary = self._summary(conv)
+
+        assert summary.index("Last message: echo") < summary.index("Last message: delta")
+        assert "alpha" not in summary
+
+    def test_overlong_model_summary_keeps_its_ending(self, make_engine):
+        conv = _conv()
+        _fill(conv, words=300)
+        engine, _ = make_engine(conv, "OPENING. " + "Background. " * 400 + self.ENDING)
+
+        summary = conv.summarize_conversation(chat_engine=engine)
+
+        assert len(summary) <= 2000
+        assert summary.startswith("OPENING.") and summary.endswith(self.ENDING)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
