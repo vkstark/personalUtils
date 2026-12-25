@@ -308,6 +308,16 @@ class ChatEngine:
 
         return params
 
+    def _record_usage(self, model: str, usage: Any) -> None:
+        """Adds one response's token usage and cost, if reported, to the statistics."""
+        if not usage:
+            return
+        self.stats["total_input_tokens"] += usage.prompt_tokens
+        self.stats["total_output_tokens"] += usage.completion_tokens
+        self.stats["total_cost"] += calculate_cost(
+            model, usage.prompt_tokens, usage.completion_tokens
+        )
+
     def _chat_completion(
         self, model: str, max_tokens: int, temperature: float
     ) -> tuple[str, bool]:
@@ -335,17 +345,7 @@ class ChatEngine:
         response: ChatCompletion = self.client.chat.completions.create(**params)
 
         # Update statistics
-        if response.usage:
-            self.stats["total_input_tokens"] += response.usage.prompt_tokens
-            self.stats["total_output_tokens"] += response.usage.completion_tokens
-
-            # Calculate cost
-            cost = calculate_cost(
-                model,
-                response.usage.prompt_tokens,
-                response.usage.completion_tokens,
-            )
-            self.stats["total_cost"] += cost
+        self._record_usage(model, response.usage)
 
         # Handle function calling
         message = response.choices[0].message
@@ -385,6 +385,8 @@ class ChatEngine:
 
         params = self._build_params(model, max_tokens, temperature)
         params["stream"] = True
+        # Usage is only reported on request, in a last chunk that has no choices
+        params["stream_options"] = {"include_usage": True}
 
         # Make API call
         self.stats["total_requests"] += 1
@@ -394,9 +396,11 @@ class ChatEngine:
         # Collect streamed response
         tool_calls: List[Dict[str, Any]] = []
         content_parts = []
+        usage = None
 
         chunk: ChatCompletionChunk
         for chunk in stream:
+            usage = getattr(chunk, "usage", None) or usage
             if not chunk.choices:
                 continue
 
@@ -424,6 +428,8 @@ class ChatEngine:
 
                         if tc.function.arguments:
                             tool_calls[tc.index]["function"]["arguments"].append(tc.function.arguments)
+
+        self._record_usage(model, usage)
 
         # Handle tool calls if present
         if tool_calls:
@@ -604,19 +610,11 @@ class ChatEngine:
             # max_tool_call_depth, enforced at the top of this method on re-entry.
             tool_params = self._build_params(model, max_tokens, temperature)
 
+            self.stats["total_requests"] += 1
             response: ChatCompletion = self.client.chat.completions.create(**tool_params)
 
             # Update statistics
-            if response.usage:
-                self.stats["total_input_tokens"] += response.usage.prompt_tokens
-                self.stats["total_output_tokens"] += response.usage.completion_tokens
-
-                cost = calculate_cost(
-                    model,
-                    response.usage.prompt_tokens,
-                    response.usage.completion_tokens,
-                )
-                self.stats["total_cost"] += cost
+            self._record_usage(model, response.usage)
 
             # If the model asked for more tools, execute another round (bounded).
             followup_message = response.choices[0].message
