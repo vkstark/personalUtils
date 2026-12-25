@@ -61,6 +61,8 @@ class ParameterInfo:
     default_value: Optional[str] = None
     is_vararg: bool = False
     is_kwarg: bool = False
+    is_posonly: bool = False
+    is_kwonly: bool = False
 
 @dataclass
 class FunctionInfo:
@@ -292,11 +294,13 @@ class PythonAnalyzer:
         # Extract parameters
         parameters = []
         
-        # Regular arguments
-        for arg in node.args.args:
+        # Positional-only and regular arguments (args.defaults covers both)
+        num_posonly = len(node.args.posonlyargs)
+        for i, arg in enumerate(node.args.posonlyargs + node.args.args):
             param = ParameterInfo(
                 name=arg.arg,
-                type_annotation=self._safe_unparse(arg.annotation) if arg.annotation else None
+                type_annotation=self._safe_unparse(arg.annotation) if arg.annotation else None,
+                is_posonly=i < num_posonly
             )
             parameters.append(param)
         
@@ -315,6 +319,16 @@ class PythonAnalyzer:
                 name=f"*{node.args.vararg.arg}",
                 type_annotation=self._safe_unparse(node.args.vararg.annotation) if node.args.vararg.annotation else None,
                 is_vararg=True
+            )
+            parameters.append(param)
+        
+        # Keyword-only arguments (kw_defaults holds None for required ones)
+        for arg, default in zip(node.args.kwonlyargs, node.args.kw_defaults):
+            param = ParameterInfo(
+                name=arg.arg,
+                type_annotation=self._safe_unparse(arg.annotation) if arg.annotation else None,
+                default_value=self._safe_unparse(default) if default else None,
+                is_kwonly=True
             )
             parameters.append(param)
         
@@ -714,10 +728,7 @@ class PythonAnalyzer:
         
         # Detailed parameters (only in detailed mode)
         if self.detailed_output and method.parameters:
-            param_details = []
-            for param in method.parameters:
-                param_str = self._format_parameter_string(param)
-                param_details.append(param_str)
+            param_details = self._format_parameters(method.parameters)
             details.append(f"{indent}📝 Parameters: {self._colorize(', '.join(param_details), Colors.DIM)}")
         
         # Return type (if not already shown in main line)
@@ -758,6 +769,17 @@ class PythonAnalyzer:
         if param.default_value:
             param_str += f" = {param.default_value}"
         return param_str
+    
+    def _format_parameters(self, params: List[ParameterInfo]) -> List[str]:
+        """Format a parameter list, adding the bare "/" and "*" markers where needed"""
+        parts = []
+        for i, param in enumerate(params):
+            if param.is_kwonly and not (i and (params[i - 1].is_kwonly or params[i - 1].is_vararg)):
+                parts.append('*')
+            parts.append(self._format_parameter_string(param))
+            if param.is_posonly and not (i + 1 < len(params) and params[i + 1].is_posonly):
+                parts.append('/')
+        return parts
     
     def format_analysis(self, results: Dict[str, FileAnalysis], 
                        output_format: str = 'terminal') -> str:
@@ -859,9 +881,7 @@ Syntax Errors: {self.stats['syntax_errors']}"""
                                 method_type = self._colorize("@classmethod ", Colors.CYAN)
                             
                             # Format parameters
-                            param_strs = []
-                            for param in method.parameters:
-                                param_strs.append(self._format_parameter_string(param))
+                            param_strs = self._format_parameters(method.parameters)
                             params_display = f"({', '.join(param_strs)})" if param_strs else "()"
                             
                             # Return type and complexity
@@ -911,9 +931,7 @@ Syntax Errors: {self.stats['syntax_errors']}"""
                     async_info = self._colorize("async ", Colors.YELLOW) if func.is_async else ""
                     
                     # Format parameters
-                    param_strs = []
-                    for param in func.parameters:
-                        param_strs.append(self._format_parameter_string(param))
+                    param_strs = self._format_parameters(func.parameters)
                     params_display = f"({', '.join(param_strs)})" if param_strs else "()"
                     
                     # Return type and complexity
@@ -1031,9 +1049,7 @@ Syntax Errors: {self.stats['syntax_errors']}"""
                                 method_type = "@classmethod "
 
                             # Format parameters
-                            param_strs = []
-                            for param in method.parameters:
-                                param_strs.append(self._format_parameter_string(param))
+                            param_strs = self._format_parameters(method.parameters)
                             params_display = f"({', '.join(param_strs)})" if param_strs else "()"
 
                             # Return type and complexity
@@ -1093,9 +1109,7 @@ Syntax Errors: {self.stats['syntax_errors']}"""
                 output.append("### ⚡ Functions\n")
                 for func in analysis.functions:
                     # Format parameters
-                    param_strs = []
-                    for param in func.parameters:
-                        param_strs.append(self._format_parameter_string(param))
+                    param_strs = self._format_parameters(func.parameters)
                     params_display = ", ".join(param_strs) if param_strs else ""
 
                     return_info = f" -> {func.return_type}" if func.return_type else ""
