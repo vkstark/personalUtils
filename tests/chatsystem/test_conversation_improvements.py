@@ -639,5 +639,69 @@ class TestExport:
         assert stat.S_IMODE(out.stat().st_mode) == 0o600
 
 
+class TestReadableExport:
+    @staticmethod
+    def _conversation():
+        conv = _conv(system_prompt="secret persona")
+        conv.add_message(role="user", content="Compare a.txt and b.txt")
+        conv.add_message(
+            role="assistant", content="Checking.",
+            tool_calls=_tool_calls("a", arguments='{"file1":"a.txt"}'),
+        )
+        conv.add_message(
+            role="tool", name="FileDiff", tool_call_id="a", content='{"diff":"```caf\u00e9```"}'
+        )
+        conv.add_message(role="assistant", content="They match.")
+        return conv
+
+    def test_markdown_file_name_gives_a_transcript(self, tmp_path):
+        out = tmp_path / "chat.md"
+
+        self._conversation().export_conversation(str(out))
+
+        text = out.read_text(encoding="utf-8")
+        headings = [line.split(" (")[0] for line in text.splitlines() if line.startswith("#")]
+        assert headings == ["# Conversation", "## You", "## Assistant", "## Assistant"]
+        assert "Compare a.txt and b.txt" in text and "They match." in text
+        assert '**Used `FileDiff`**\n\n```json\n{\n  "file1": "a.txt"\n}\n```' in text
+        # The result contains ``` itself, so its block needs a longer fence
+        assert '````json\n{\n  "diff": "```caf\u00e9```"\n}\n````' in text
+        assert "secret persona" not in text
+
+    def test_markdown_includes_the_rolling_summary(self, tmp_path):
+        conv = _conv()
+        conv.add_message(role="user", content="codename bluebird")
+        _fill(conv)
+        conv.summarize_conversation()
+        out = tmp_path / "chat.md"
+
+        conv.export_conversation(str(out))
+
+        text = out.read_text()
+        assert text.index("## Earlier messages (summary)") < text.index("bluebird") < text.index("## You")
+
+    def test_text_file_shows_tool_calls_and_survives_odd_input(self, tmp_path):
+        conv = self._conversation()
+        conv.add_message(role="user", content="caf\udce9 menu")  # Latin-1 byte typed in a UTF-8 terminal
+        out = tmp_path / "chat.txt"
+
+        conv.export_conversation(str(out))
+
+        text = out.read_text(encoding="utf-8")
+        assert 'Checking.\n[tool call] FileDiff({"file1":"a.txt"})\n' in text
+        assert "None" not in text
+        assert "caf\\udce9 menu" in text
+
+    def test_export_into_the_home_folder(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+
+        self._conversation().export_conversation("~/chat.json")
+        self._conversation().export_conversation("~/chat.md", format="json")
+
+        for name in ("chat.json", "chat.md"):
+            assert len(json.loads((tmp_path / name).read_text())) == 5
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
