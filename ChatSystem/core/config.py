@@ -11,6 +11,10 @@ from pydantic import Field, field_validator, PrivateAttr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
 
+# Where the shipped config.yaml and the user's .env live. ChatSystem is meant to be
+# started from other directories (tools are confined to the one it starts in).
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
 # Single source of truth for accepted model ids (chat default + per-agent overrides).
 VALID_MODELS = (
     "gpt-4o", "gpt-4o-mini", "gpt-4.1",
@@ -76,7 +80,7 @@ class Settings(BaseSettings):
     _yaml_cache: Optional[Dict[str, Any]] = PrivateAttr(default=None)
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(PROJECT_ROOT / ".env", ".env"),  # the later file wins
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore"
@@ -127,7 +131,9 @@ class Settings(BaseSettings):
         Loads additional configuration from a YAML file.
 
         The path to the YAML file is specified by the `config_yaml_path`
-        attribute. If the file does not exist, an empty dictionary is returned.
+        attribute. Unless that was set explicitly, a working directory without a
+        config.yaml falls back to the project's own. If the file does not exist,
+        an empty dictionary is returned.
 
         Returns:
             Dict[str, Any]: A dictionary containing the YAML configuration, or
@@ -137,6 +143,8 @@ class Settings(BaseSettings):
             return self._yaml_cache
 
         yaml_path = Path(self.config_yaml_path)
+        if not yaml_path.exists() and "config_yaml_path" not in self.model_fields_set:
+            yaml_path = PROJECT_ROOT / yaml_path
         if yaml_path.exists():
             with open(yaml_path, 'r') as f:
                 # Cache the parsed YAML content to avoid redundant disk I/O and parsing
