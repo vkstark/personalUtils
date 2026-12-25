@@ -42,6 +42,7 @@ class DuplicateFinder:
     def __init__(self, colors: bool = True, verbose: bool = False):
         self.colors = colors and self._supports_color()
         self.verbose = verbose
+        self.empty_files_skipped = 0
 
         # Statistics
         self.stats = {
@@ -197,6 +198,11 @@ class DuplicateFinder:
                     if inode in seen_inodes:
                         continue
                     seen_inodes.add(inode)
+                # Empty files have no content to compare. Matching them all would
+                # let --delete remove every __init__.py or .gitkeep but one.
+                if size == 0:
+                    self.empty_files_skipped += 1
+                    continue
                 size_groups[size].append(str(filepath))
                 self.stats['total_size'] += size
             except Exception as e:
@@ -285,9 +291,13 @@ class DuplicateFinder:
                     return True
 
     def _is_safe_to_delete(self, filepath: str, keep_file: str) -> bool:
-        """Check that the content of filepath survives in keep_file"""
+        """Check that filepath has content, and that it survives in keep_file"""
         try:
-            if os.path.samefile(filepath, keep_file):
+            if os.path.getsize(filepath) == 0:
+                # --by-name does group empty files, but an __init__.py or .gitkeep
+                # matters for being there, and removing it frees nothing
+                reason = "is empty"
+            elif os.path.samefile(filepath, keep_file):
                 reason = "is the kept file itself"
             elif self._same_content(filepath, keep_file):
                 return True
@@ -392,6 +402,9 @@ class DuplicateFinder:
         output.append(f"  Unique files: {self.stats['unique_files']}")
         output.append(f"  Duplicate files: {self._colorize(str(self.stats['duplicate_files']), Colors.YELLOW)}")
         output.append(f"  Wasted space: {self._colorize(self._format_size(self.stats['duplicate_size']), Colors.RED)}")
+
+        if self.empty_files_skipped:
+            output.append(f"  Empty files (not compared, list them with --empty): {self.empty_files_skipped}")
 
         if self.stats['duplicate_size'] > 0:
             percentage = (self.stats['duplicate_size'] / self.stats['total_size']) * 100

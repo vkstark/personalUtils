@@ -86,6 +86,10 @@ ln -s $(pwd)/duplicate_finder.py ~/bin/dupfinder
 ./duplicate_finder.py . --empty
 ```
 
+Empty files are not duplicates of each other. A hash scan only counts them, `--by-name`
+lists them, and `--delete` never removes them in either mode, so placeholders such as an
+empty `__init__.py` or `.gitkeep` are safe.
+
 ### Filtering
 
 **By size:**
