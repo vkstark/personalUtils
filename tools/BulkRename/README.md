@@ -145,6 +145,11 @@ Remove specific patterns from filenames:
 ```
 
 ### Undo & History
+
+Undo never overwrites: if a new file has taken an original name in the meantime,
+that rename is reported, left alone and kept in the history. Move the new file away
+and run `--undo` again.
+
 ```bash
 # Undo last operation
 ./bulk_rename.py --undo
@@ -259,7 +264,7 @@ options:
 ## Exit Codes
 
 - `0` - Success (files renamed or dry-run completed)
-- `1` - Error or no files renamed
+- `1` - Error, no files renamed, or `--undo` could not revert every file
 - `130` - Cancelled by user (Ctrl+C)
 
 ## Author

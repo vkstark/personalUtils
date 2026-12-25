@@ -223,6 +223,19 @@ class BulkRename:
                 print(f"Error generating new name for {old_name}: {e}")
             return None
 
+    def _is_occupied(self, src: Path, dst: Path) -> bool:
+        """True if renaming src to dst would overwrite something else"""
+        # lexists: a dangling symlink is still an entry that rename() would destroy
+        if not os.path.lexists(dst):
+            return False
+        if src.parent == dst.parent and src.name.lower() == dst.name.lower():
+            # On a case-insensitive filesystem dst "exists" because it is src
+            try:
+                return dst.name in os.listdir(dst.parent)
+            except OSError:
+                return True
+        return True
+
     def _rename_file(self, old_path: Path, new_name: str) -> Tuple[bool, str]:
         """Rename a single file"""
         new_path = old_path.parent / new_name
@@ -364,7 +377,11 @@ class BulkRename:
                 print(f"Warning: Could not save history: {e}")
 
     def undo_last(self) -> bool:
-        """Undo the last rename operation"""
+        """Undo the last rename operation. Returns True if every file was reverted.
+
+        Files that can't be reverted because something else now has the original
+        name are left alone and stay in the history, so --undo can be repeated.
+        """
         if not self.history_file.exists():
             print(self._colorize("No history found", Colors.YELLOW))
             return False
@@ -385,26 +402,41 @@ class BulkRename:
             print(f"Reverting {len(operations)} file(s)...")
 
             success_count = 0
+            missing_count = 0
+            blocked = []
             for op in reversed(operations):
                 old_path = Path(op['old'])
                 new_path = Path(op['new'])
 
-                if new_path.exists():
+                if os.path.lexists(new_path):
+                    if self._is_occupied(new_path, old_path):
+                        blocked.append(op)
+                        print(f"{self._colorize('✗', Colors.RED)} Not reverting {new_path.name}: "
+                              f"{old_path} already exists")
+                        continue
                     try:
                         new_path.rename(old_path)
                         success_count += 1
                         print(f"{self._colorize('✓', Colors.GREEN)} Reverted: {new_path.name} → {old_path.name}")
                     except Exception as e:
+                        blocked.append(op)
                         print(f"{self._colorize('✗', Colors.RED)} Error reverting {new_path.name}: {e}")
                 else:
+                    missing_count += 1
                     print(f"{self._colorize('⚠', Colors.YELLOW)} File not found: {new_path}")
+
+            if blocked:
+                history.append({'timestamp': last_op['timestamp'], 'operations': blocked[::-1]})
 
             # Update history
             with open(self.history_file, 'w') as f:
                 json.dump(history, f, indent=2)
 
             print(f"\n{self._colorize(f'Successfully reverted {success_count} file(s)', Colors.GREEN)}")
-            return True
+            if blocked:
+                print(self._colorize(f"{len(blocked)} file(s) not reverted; resolve the problem "
+                                     "and run --undo again", Colors.YELLOW))
+            return not blocked and not missing_count
 
         except Exception as e:
             print(f"{self._colorize('Error:', Colors.RED)} {e}")
@@ -531,8 +563,7 @@ Examples:
     )
 
     if args.undo:
-        renamer.undo_last()
-        return
+        sys.exit(0 if renamer.undo_last() else 1)
 
     if args.history:
         renamer.list_history()

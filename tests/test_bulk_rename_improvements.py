@@ -64,3 +64,35 @@ class TestCommandLineOrder:
 
         assert set(box.files()) == {"x_a.txt", "x_b.txt"}, result.stderr
         assert result.returncode == 0
+
+
+class TestUndoNeverOverwrites:
+    def test_new_file_with_the_original_name_survives_undo(self, box):
+        box.write("report.txt", "old report")
+        box.run("replace", "-f", "report", "-r", "archive", "report.txt")
+        box.write("report.txt", "NEW report")
+
+        result = box.run("--undo")
+
+        assert box.files() == {"report.txt": "NEW report", "archive.txt": "old report"}
+        assert "already exists" in result.stdout
+        assert result.returncode == 1
+
+    def test_blocked_undo_can_be_repeated(self, box):
+        box.write("report.txt", "old report")
+        box.run("replace", "-f", "report", "-r", "archive", "report.txt")
+        blocker = box.write("report.txt", "NEW report")
+        box.run("--undo")
+
+        blocker.unlink()
+        result = box.run("--undo")
+
+        assert box.files() == {"report.txt": "old report"}
+        assert result.returncode == 0
+
+    def test_undo_that_reverts_nothing_is_not_a_success(self, box):
+        box.write("a.txt")
+        box.run("replace", "-f", "a", "-r", "b", "a.txt")
+        (box.work / "b.txt").unlink()
+
+        assert box.run("--undo").returncode == 1
