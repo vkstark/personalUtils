@@ -24,7 +24,7 @@ class TrillionaireFuturist(PersonaAgent):
     Attributes:
         chat_engine (ChatEngine): The chat engine for LLM interactions.
         settings (Settings): The application settings.
-        max_iterations (int): The maximum number of iterations for the agent.
+        max_iterations (int): The maximum number of tool-call rounds per request.
     """
 
     AGENT_KEY = "trillionaire_futurist"
@@ -395,8 +395,8 @@ by upgrading how they think, learn, decide, and build – one framework at a tim
                 LLM interactions. If None, one is created from `settings`.
             settings (Optional[Settings], optional): Application settings. If
                 None, those of `chat_engine` are used, or else the defaults.
-            max_iterations (int, optional): The maximum number of iterations.
-                Defaults to 5.
+            max_iterations (int, optional): The maximum number of tool-call
+                rounds per request. Defaults to 5.
         """
         super().__init__(chat_engine, settings, max_iterations, model)
 

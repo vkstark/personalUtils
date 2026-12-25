@@ -37,7 +37,7 @@ class TranscriptAnalyzer(PersonaAgent):
     Attributes:
         chat_engine (ChatEngine): The chat engine for LLM interactions.
         settings (Settings): The application settings.
-        max_iterations (int): The maximum number of iterations for the agent.
+        max_iterations (int): The maximum number of tool-call rounds per request.
     """
 
     AGENT_KEY = "transcript_analyzer"
@@ -384,8 +384,8 @@ Begin every analysis by carefully reading the transcript multiple times, then pr
                 LLM interactions. If None, one is created from `settings`.
             settings (Optional[Settings], optional): Application settings. If
                 None, those of `chat_engine` are used, or else the defaults.
-            max_iterations (int, optional): The maximum number of iterations.
-                Defaults to 3.
+            max_iterations (int, optional): The maximum number of tool-call
+                rounds per request. Defaults to 3.
         """
         super().__init__(chat_engine, settings, max_iterations, model)
 
