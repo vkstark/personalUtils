@@ -13,10 +13,16 @@ import argparse
 import json
 import re
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import List, Dict, Optional, Any
 from datetime import datetime
 from collections import defaultdict
+
+try:
+    import fcntl
+except ImportError:  # Windows: no advisory locking
+    fcntl = None
 
 # Color codes for terminal output
 class Colors:
@@ -135,6 +141,25 @@ class SnippetManager:
 
         self.snippets = snippets
 
+    @contextmanager
+    def _exclusive(self):
+        """Lock the store and re-read it, so that a change made by another
+        process since our last load is not overwritten by our save"""
+        lock = None
+        if fcntl is not None:
+            try:
+                self.storage_path.parent.mkdir(parents=True, exist_ok=True)
+                lock = open(f"{os.path.realpath(self.storage_path)}.lock", 'a')
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            except OSError:
+                pass  # e.g. read-only directory or no lock support: go on unlocked
+        try:
+            self._load()
+            yield
+        finally:
+            if lock is not None:
+                lock.close()
+
     def _save(self):
         """Save snippets to storage, keeping the previous version as a .bak file"""
         try:
@@ -206,25 +231,26 @@ class SnippetManager:
             snippet_id: Optional[str] = None) -> str:
         """Add a new snippet"""
 
-        # Generate or validate ID
-        if snippet_id is None:
-            snippet_id = self._generate_id(title)
-        elif snippet_id in self.snippets:
-            raise ValueError(f"Snippet with ID '{snippet_id}' already exists")
+        with self._exclusive():
+            # Generate or validate ID
+            if snippet_id is None:
+                snippet_id = self._generate_id(title)
+            elif snippet_id in self.snippets:
+                raise ValueError(f"Snippet with ID '{snippet_id}' already exists")
 
-        # Create snippet
-        snippet = Snippet(
-            id=snippet_id,
-            title=title,
-            code=code,
-            language=language,
-            description=description,
-            tags=tags or []
-        )
+            # Create snippet
+            snippet = Snippet(
+                id=snippet_id,
+                title=title,
+                code=code,
+                language=language,
+                description=description,
+                tags=tags or []
+            )
 
-        # Add to collection
-        self.snippets[snippet_id] = snippet
-        self._save()
+            # Add to collection
+            self.snippets[snippet_id] = snippet
+            self._save()
 
         return snippet_id
 
@@ -233,33 +259,35 @@ class SnippetManager:
                description: Optional[str] = None, tags: Optional[List[str]] = None):
         """Update an existing snippet"""
 
-        if snippet_id not in self.snippets:
-            raise ValueError(f"Snippet '{snippet_id}' not found")
+        with self._exclusive():
+            if snippet_id not in self.snippets:
+                raise ValueError(f"Snippet '{snippet_id}' not found")
 
-        snippet = self.snippets[snippet_id]
+            snippet = self.snippets[snippet_id]
 
-        # Update fields
-        if title is not None:
-            snippet.title = title
-        if code is not None:
-            snippet.code = code
-        if language is not None:
-            snippet.language = language
-        if description is not None:
-            snippet.description = description
-        if tags is not None:
-            snippet.tags = tags
+            # Update fields
+            if title is not None:
+                snippet.title = title
+            if code is not None:
+                snippet.code = code
+            if language is not None:
+                snippet.language = language
+            if description is not None:
+                snippet.description = description
+            if tags is not None:
+                snippet.tags = tags
 
-        snippet.modified = datetime.now().isoformat()
-        self._save()
+            snippet.modified = datetime.now().isoformat()
+            self._save()
 
     def delete(self, snippet_id: str):
         """Delete a snippet"""
-        if snippet_id not in self.snippets:
-            raise ValueError(f"Snippet '{snippet_id}' not found")
+        with self._exclusive():
+            if snippet_id not in self.snippets:
+                raise ValueError(f"Snippet '{snippet_id}' not found")
 
-        del self.snippets[snippet_id]
-        self._save()
+            del self.snippets[snippet_id]
+            self._save()
 
     def get(self, snippet_id: str) -> Optional[Snippet]:
         """Get a snippet by ID"""

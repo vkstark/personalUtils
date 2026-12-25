@@ -6,11 +6,16 @@ import os
 import stat
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT))
+
+from tools.SnippetManager.snippet_manager import SnippetManager  # noqa: E402
+
 SCRIPT = ROOT / "tools" / "SnippetManager" / "snippet_manager.py"
 
 
@@ -117,3 +122,33 @@ class TestInterruptedSave:
         assert store.is_symlink()
         assert [s["id"] for s in json.loads(real.read_text())] == ["first", "second"]
         assert (tmp_path / "dotfiles.json.bak").exists()
+
+
+class TestParallelChanges:
+    """Two processes changing the store must not undo each other's work."""
+
+    def test_change_made_since_load_is_kept(self, store):
+        # Both managers load the empty store before either of them saves
+        first = SnippetManager(storage_path=str(store), colors=False)
+        second = SnippetManager(storage_path=str(store), colors=False)
+
+        first.add("Deploy", "make deploy", "bash")
+        second_id = second.add("Deploy", "make ship", "bash")
+        first.update("deploy", description="prod")
+        second.delete(second_id)
+        second.add("Lint", "make lint", "bash")
+
+        saved = {s["id"]: s for s in json.loads(store.read_text())}
+        assert sorted(saved) == ["deploy", "lint"]
+        assert saved["deploy"]["code"] == "make deploy"
+        assert saved["deploy"]["description"] == "prod"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="no locking without fcntl")
+    def test_parallel_cli_adds_all_survive(self, cli, store):
+        with ThreadPoolExecutor(12) as pool:
+            results = list(pool.map(
+                lambda n: cli("add", "-t", "Same title", "-l", "text", "-c", str(n)), range(12)))
+
+        assert [r.returncode for r in results] == [0] * 12
+        saved = json.loads(store.read_text())
+        assert sorted(int(s["code"]) for s in saved) == list(range(12))
