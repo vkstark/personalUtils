@@ -135,12 +135,15 @@ Important:
             available_tools=tools_list
         )
 
-        # Get plan from LLM (tools won't interfere with plan generation)
-        response_parts = []
-        for chunk in self.chat_engine.chat(prompt):
-            response_parts.append(chunk)
-
-        response = "".join(response_parts)
+        # Get plan from LLM. The prompt names the tools, but they are detached
+        # for this one call: with them attached the model can call them, running
+        # side effects (possibly twice) before any plan exists.
+        attached_tools = self.chat_engine.tools
+        self.chat_engine.tools = []
+        try:
+            response = "".join(self.chat_engine.chat(prompt))
+        finally:
+            self.chat_engine.tools = attached_tools
 
         # Parse the JSON response
         steps = self._parse_plan_response(response, available_tools)
