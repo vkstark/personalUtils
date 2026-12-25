@@ -241,3 +241,23 @@ class TestUndecodableHistory:
         assert result.returncode == 0, result.stderr
         assert field(result, "Total Commits") == "1"
         assert "Jos\ufffd" in result.stdout
+
+
+class TestOnlyProjectCommitsCount:
+    def test_stashed_work_is_not_counted(self, repo):
+        commit(repo, {"a.txt": "1\n"})
+        (repo / "a.txt").write_text("1\n2\n3\n")
+        git(repo, "stash")
+
+        result = run(repo, "--recent", "30")
+
+        assert field(result, "Total Commits") == "1"
+        assert field(result, "Lines Added") == "+1"
+        assert "WIP on" not in result.stdout
+
+    def test_git_notes_are_not_counted(self, repo):
+        commit(repo, {"a.txt": "1\n"})
+        git(repo, "notes", "add", "-m", "reviewed")
+        git(repo, "notes", "--ref", "ci/build", "add", "-m", "passed")
+
+        assert field(run(repo), "Total Commits") == "1"

@@ -173,9 +173,12 @@ class GitStats:
     def _analyze_commits(self):
         """Analyze commit history"""
         # Get all commits with details. Fields are NUL-separated because names,
-        # subjects and paths may contain any other character.
+        # subjects and paths may contain any other character. Stashes and notes
+        # are refs too, but their commits are not part of the project history.
         log_output = self._run_git_command([
             'log',
+            '--exclude=refs/stash',
+            '--exclude=refs/notes/*',
             '--all',
             '-z',
             '--encoding=UTF-8',
