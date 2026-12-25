@@ -772,6 +772,20 @@ _MISSING_KEY_HELP = (
 )
 
 
+def _configure_logging(settings: Settings, console: Console) -> None:
+    """Apply log_file / log_level; an unusable log file must not block the chat."""
+    try:
+        log_file = Path(settings.log_file).expanduser()
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        logging.basicConfig(
+            filename=str(log_file),
+            level=getattr(logging, settings.log_level, logging.INFO),
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        )
+    except (OSError, RuntimeError) as e:  # RuntimeError: "~" with no home directory
+        console.print(f"[yellow]Warning:[/yellow] continuing without a log file: {escape(str(e))}")
+
+
 def main():
     """Main entry point"""
     console = Console()
@@ -798,12 +812,7 @@ def main():
         sys.exit(1)
 
     try:
-        # Wire log_file / log_level (previously unused config)
-        logging.basicConfig(
-            filename=settings.log_file,
-            level=getattr(logging, settings.log_level, logging.INFO),
-            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        )
+        _configure_logging(settings, console)
         cli = ChatCLI(settings=settings)
         cli.run()
     except KeyboardInterrupt:
