@@ -26,6 +26,7 @@ from rich.console import Console
 from ChatSystem.core.chat_engine import ChatEngine
 from ChatSystem.core.config import Settings
 from ChatSystem.core.conversation import ConversationManager
+from ChatSystem.core.tool_metrics import ToolMetrics
 from ChatSystem.interface.cli import ChatCLI
 from ChatSystem.tools.tool_executor import ToolExecutor
 from ChatSystem.tools.tool_registry import ToolRegistry
@@ -602,3 +603,37 @@ class TestPrices:
         engine = make_engine(reply("ok", usage=tokens(1_000_000, 1_000_000)))
         ask(engine, model=model, stream=False)
         assert engine.get_stats()["total_cost"] == pytest.approx(per_million_in_and_out)
+
+
+class TestManualHandOff:
+    @staticmethod
+    def metrics_for(*calls):
+        """Metrics after really dispatching (function, arguments) pairs, or statuses to record."""
+        metrics = ToolMetrics(tool_name="t")
+        for call in calls:
+            if isinstance(call, ToolStatus):
+                result = ToolExecutionResult(status=call, tool_name="t", duration=0.1)
+            else:
+                result = ToolExecutor().execute(*call)
+            metrics.record_execution(result)
+        return metrics
+
+    RENAME = ("bulk_rename_files", {"path": ".", "pattern": "a", "replacement": "b"})
+    DELETE = ("manage_code_snippets", {"action": "delete", "id": "42"})
+
+    def test_tool_that_always_hands_off_is_healthy(self):
+        metrics = self.metrics_for(self.RENAME, self.RENAME)
+        assert metrics.manual_required_count == metrics.total_calls == 2
+        assert metrics.is_healthy()
+        shown = metrics.to_dict()
+        assert (shown["health_status"], shown["success_rate"]) == ("healthy", "100.0%")
+
+    def test_hand_offs_do_not_dilute_real_outcomes(self):
+        working = self.metrics_for(*[ToolStatus.SUCCESS] * 8, self.DELETE, self.DELETE)
+        assert working.get_health_status() == "healthy"
+        # ... nor do they hide failures
+        broken = self.metrics_for(
+            ToolStatus.SUCCESS, ToolStatus.ERROR, ToolStatus.TIMEOUT, ToolStatus.ERROR, self.DELETE
+        )
+        assert broken.success_rate == 25.0
+        assert broken.get_health_status() == "unhealthy"
