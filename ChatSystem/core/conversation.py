@@ -158,6 +158,38 @@ class Message(BaseModel):
         return msg
 
 
+def _interrupted_tool_response(tool_call: Dict[str, Any]) -> Message:
+    """Stand-in response for a tool call whose turn died before it was answered."""
+    return Message(
+        role="tool",
+        content='{"error":"Tool call was interrupted; its outcome is unknown"}',
+        name=(tool_call.get("function") or {}).get("name"),
+        tool_call_id=tool_call.get("id"),
+    )
+
+
+def _repair_tool_sequence(messages: List[Message]) -> List[Message]:
+    """
+    Pair every assistant tool call with exactly one tool response.
+
+    The API rejects any request whose history breaks that pairing, so a history
+    saved mid-turn would fail on every message from then on. Unanswered calls get
+    an error response; tool messages that answer nothing are dropped.
+    """
+    repaired: List[Message] = []
+    pending: Dict[Optional[str], Dict[str, Any]] = {}
+    for msg in messages:
+        if msg.role == "tool":
+            if pending.pop(msg.tool_call_id, None) is None:
+                continue
+        else:
+            repaired.extend(_interrupted_tool_response(tc) for tc in pending.values())
+            pending = {tc.get("id"): tc for tc in msg.tool_calls or []}
+        repaired.append(msg)
+    repaired.extend(_interrupted_tool_response(tc) for tc in pending.values())
+    return repaired
+
+
 class ConversationManager:
     """
     Manages the conversation history, context, and persistence for the chat system.
@@ -704,7 +736,7 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
             # Bolt: Optimize history loading using bulk validation
             # TypeAdapter.validate_python is significantly faster than manual loop with Message(**data)
             adapter = TypeAdapter(List[Message])
-            new_messages = adapter.validate_python(raw_messages)
+            new_messages = _repair_tool_sequence(adapter.validate_python(raw_messages))
 
             # Bolt: Use extend to preserve existing additive behavior
             self.messages.extend(new_messages)
