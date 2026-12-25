@@ -630,6 +630,10 @@ Type your message or try these commands:
             self.agent_manager.set_current_agent(agent_type, chat_engine=new_chat_engine)
             self.agent = self.agent_manager.get_current_agent()
 
+            # Same conversation, new engine: keep /stats and /health counting
+            new_chat_engine.stats = self.chat_engine.stats
+            new_chat_engine.tool_metrics = self.chat_engine.tool_metrics
+
             self.chat_engine = new_chat_engine
 
             agent_info = self.agent_manager.get_agent_info(agent_type)
