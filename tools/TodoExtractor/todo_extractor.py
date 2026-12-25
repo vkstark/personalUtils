@@ -125,6 +125,7 @@ class TodoExtractor:
 
         # Results storage
         self.todos = []
+        self.unreadable = []  # files and directories that could not be read
         self.stats = {
             'files_scanned': 0,
             'total_todos': 0,
@@ -195,14 +196,22 @@ class TodoExtractor:
                     extracted = self._extract_todos_from_line(line, line_num, filepath)
                     todos.extend(extracted)
 
+            self.stats['files_scanned'] += 1
+
             if todos and self.verbose:
                 print(f"  Found {len(todos)} item(s) in {filepath}")
 
-        except Exception as e:
-            if self.verbose:
-                print(f"  Error scanning {filepath}: {e}", file=sys.stderr)
+        except FileNotFoundError:
+            pass  # dangling symlink (e.g. an editor's lock file) or just deleted
+        except OSError as e:
+            self._report_unreadable(e)
 
         return todos
+
+    def _report_unreadable(self, error: OSError):
+        """Record a path that could not be scanned (also os.walk's error callback)"""
+        self.unreadable.append(error.filename)
+        print(f"Warning: Could not read {error.filename}: {error.strerror}", file=sys.stderr)
 
     def scan_directory(self, directory: str) -> List[TodoItem]:
         """Scan directory for TODO comments"""
@@ -219,7 +228,7 @@ class TodoExtractor:
         all_todos = []
 
         if self.recursive:
-            for root, dirs, files in os.walk(directory):
+            for root, dirs, files in os.walk(directory, onerror=self._report_unreadable):
                 # Filter out excluded directories using pre-filtered directory names directly
                 dirs[:] = [d for d in dirs if not self._should_skip_dir(d)]
 
@@ -227,13 +236,11 @@ class TodoExtractor:
                     filepath = os.path.join(root, filename)
 
                     if self._should_scan_file(filepath):
-                        self.stats['files_scanned'] += 1
                         todos = self.scan_file(filepath)
                         all_todos.extend(todos)
         else:
             for item in directory.iterdir():
                 if item.is_file() and self._should_scan_file(str(item)):
-                    self.stats['files_scanned'] += 1
                     todos = self.scan_file(str(item))
                     all_todos.extend(todos)
 
@@ -244,7 +251,6 @@ class TodoExtractor:
         path_obj = Path(path)
 
         if path_obj.is_file():
-            self.stats['files_scanned'] = 1
             self.todos = self.scan_file(str(path_obj))
         elif path_obj.is_dir():
             self.todos = self.scan_directory(str(path_obj))
@@ -425,6 +431,8 @@ def main():
         description="TodoExtractor - Extract TODO/FIXME/HACK Comments",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
+Exit codes: 0 = no TODOs, 1 = TODOs found, 2 = the scan failed or was incomplete
+
 Default Tags (with priorities):
   FIXME, BUG, XXX     [Priority 3 - Urgent]
   HACK, DEPRECATED    [Priority 2 - Important]
@@ -537,12 +545,15 @@ Examples:
 
         print()  # Final newline
 
-        # Exit with code 1 if TODOs found (for CI/CD)
-        sys.exit(1 if extractor.stats['total_todos'] > 0 else 0)
+        # Exit with code 1 if TODOs found (for CI/CD). Finding none is only a
+        # clean result if everything could be read.
+        if extractor.stats['total_todos'] > 0:
+            sys.exit(1)
+        sys.exit(2 if extractor.unreadable else 0)
 
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(2)
     except KeyboardInterrupt:
         print("\n\nOperation cancelled by user", file=sys.stderr)
         sys.exit(130)
@@ -551,7 +562,7 @@ Examples:
         if args.verbose:
             import traceback
             traceback.print_exc()
-        sys.exit(1)
+        sys.exit(2)
 
 if __name__ == '__main__':
     main()
