@@ -8,6 +8,7 @@ Version 2.0: Returns structured ToolExecutionResult for all executions
 import os
 import sys
 import json
+import shlex
 import socket
 import ipaddress
 import subprocess
@@ -488,6 +489,39 @@ class ToolExecutor:
                 error_type=type(e).__name__
             )
 
+    def _manual_command(self, function_name: str, argv: List[str]) -> str:
+        """The command line a user can paste into a shell to run a tool by hand."""
+        return " ".join(["python", self.function_to_util[function_name], *map(shlex.quote, argv)])
+
+    def _bulk_rename_argv(self, args: Dict[str, Any]) -> List[str]:
+        """
+        Translate bulk_rename_files arguments into BulkRename CLI arguments.
+
+        Raises ValueError for a request the CLI would reject.
+        """
+        mode = args.get("mode", "replace")
+        pattern, replacement = args["pattern"], args["replacement"]
+        # The modes other than replace and regex take one value; accept it in either field
+        value = pattern if mode in ("replace", "regex") else replacement or pattern
+        if not value:
+            raise ValueError(f"Mode '{mode}' needs a non-empty pattern or value")
+        if mode == "case":
+            cases = ("lower", "upper", "title", "capitalize")
+            value = value.strip().lower().removesuffix("case")
+            if value not in cases:
+                raise ValueError(f"Mode 'case' needs a replacement that is one of {', '.join(cases)}")
+        if mode in ("replace", "regex"):
+            find_flag = "--find" if mode == "replace" else "--pattern"
+            options = [f"{find_flag}={pattern}", f"--replace={replacement}"]
+        else:
+            flag = {"sequential": "--template", "case": "--case", "prefix": "--prefix", "suffix": "--suffix"}[mode]
+            options = [f"{flag}={value}"]
+        options.append("--dry-run" if args.get("dry_run", True) else "--interactive")
+        # Path before the options: argparse on Python 3.9 rejects positionals split by flags
+        # Absolute, because the user runs the command from this project's directory,
+        # which need not be the one a relative path refers to.
+        return [mode, str(self._resolve_path(args["path"])), *options]
+
     def _execute_utility(
         self, function_name: str, script_path: Path, args: Dict[str, Any], start_time: float
     ) -> ToolExecutionResult:
@@ -553,8 +587,9 @@ class ToolExecutor:
                 # prompt cannot be answered from a subprocess (and a
                 # model-suppliable flag would prove nothing about user consent).
                 # Same convention as BulkRename: hand back the exact command.
-                snippet_id = args.get("id", "")
-                manual_command = f"python tools/SnippetManager/snippet_manager.py delete {snippet_id}"
+                snippet_id = args["id"]
+                separator = ["--"] if snippet_id.startswith("-") else []
+                manual_command = self._manual_command(function_name, ["delete", *separator, snippet_id])
                 message = f"SnippetManager delete requires interactive confirmation. Run manually: {manual_command}"
                 return ToolExecutionResult(
                     status=ToolStatus.MANUAL_REQUIRED,
@@ -596,7 +631,11 @@ class ToolExecutor:
 
         elif function_name == "bulk_rename_files":
             # This is complex - requires manual confirmation
-            message = "BulkRename requires interactive confirmation. Please use the CLI directly."
+            manual_command = self._manual_command(function_name, self._bulk_rename_argv(args))
+            message = (
+                "BulkRename requires interactive confirmation. Please use the CLI directly. "
+                f"Run manually: {manual_command}"
+            )
             return ToolExecutionResult(
                 status=ToolStatus.MANUAL_REQUIRED,
                 tool_name=function_name,
@@ -608,7 +647,8 @@ class ToolExecutor:
                     "pattern": args.get("pattern"),
                     "replacement": args.get("replacement"),
                     "mode": args.get("mode"),
-                    "dry_run": args.get("dry_run", True)
+                    "dry_run": args.get("dry_run", True),
+                    "command": manual_command
                 },
                 has_side_effects=True
             )

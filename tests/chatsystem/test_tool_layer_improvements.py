@@ -7,6 +7,9 @@ need the network or a deliberate failure, a stub script stands in for it (see
 stub_tool), so the executor's own handling is still exercised for real.
 """
 
+import shlex
+import subprocess
+import sys
 import textwrap
 
 import pytest
@@ -328,3 +331,53 @@ class TestArgumentsFollowTheSchema:
         ]:
             result = executor.execute(function, args)
             assert result.error_message == f"Missing required argument(s) for {function}: {missing}"
+
+
+class TestManualCommands:
+    """MANUAL_REQUIRED hands the user a command to paste; it must be safe and complete."""
+
+    def _argv(self, result):
+        """Split the offered command the way the user's shell would."""
+        assert result.status == ToolStatus.MANUAL_REQUIRED
+        command = result.structured_payload["command"]
+        assert command in result.to_legacy_dict()["error"]  # the only text the model sees
+        return shlex.split(command)
+
+    def test_snippet_id_cannot_add_shell_commands(self):
+        result = ToolExecutor().execute("manage_code_snippets", {"action": "delete", "id": "x; rm -rf $HOME"})
+        assert self._argv(result)[-2:] == ["delete", "x; rm -rf $HOME"]
+
+    @pytest.mark.parametrize("args, expected", [
+        ({"pattern": "old", "replacement": "new"}, "new name.txt"),
+        ({"pattern": "", "replacement": "-x_", "mode": "prefix"}, "-x_old name.txt"),
+        ({"pattern": r"^(\w+) (\w+)", "replacement": r"\2 \1", "mode": "regex"}, "name old.txt"),
+        ({"pattern": "o", "replacement": "", "mode": "regex"}, "ld name.txt"),
+        ({"pattern": "", "replacement": "_v2", "mode": "suffix"}, "old name_v2.txt"),
+        ({"pattern": "", "replacement": "photo_{n}", "mode": "sequential"}, "photo_001.txt"),
+        ({"pattern": "", "replacement": "UPPERCASE", "mode": "case"}, "OLD NAME.TXT"),
+    ])
+    def test_bulk_rename_command_does_the_rename(self, tmp_path, args, expected):
+        folder = tmp_path / "my files"
+        folder.mkdir()
+        (folder / "old name.txt").write_text("")
+        # The command is run from the project, not from the directory the chat works in
+        executor = ToolExecutor(sandbox_root=str(tmp_path))
+
+        def paste(dry_run, stdin):
+            argv = self._argv(executor.execute(
+                "bulk_rename_files", {"path": "my files", "dry_run": dry_run, **args}))
+            done = subprocess.run([sys.executable, *argv[1:]], cwd=executor.utils_dir,
+                                  input=stdin, capture_output=True, encoding="utf-8")
+            assert done.returncode == 0, done.stderr
+            return [p.name for p in folder.iterdir()]
+
+        assert paste(True, "") == ["old name.txt"]
+        assert paste(False, "y\ny\n") == [expected]
+
+    @pytest.mark.parametrize("args", [
+        {"pattern": "", "replacement": "new"}, {"pattern": "", "replacement": "snake", "mode": "case"},
+    ])
+    def test_no_command_is_offered_that_the_cli_would_reject(self, args):
+        result = ToolExecutor().execute("bulk_rename_files", {"path": ".", **args})
+        assert result.status == ToolStatus.ERROR
+        assert "needs a" in result.error_message
