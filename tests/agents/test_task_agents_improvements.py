@@ -440,3 +440,104 @@ class TestQuestionsAreNotPlanned:
             "When you are done, email all users",
         ):
             assert executor._needs_planning(message), message
+
+
+class TestResumeStoppedTask:
+    PLAN = _plan(_step(1, "Fetch"), _step(2, "Convert", [1]), _step(3, "Publish", [2]))
+
+    def _stopped(self, *later_replies, error=RuntimeError("network down")):
+        engine = _engine([self.PLAN, "Fetched.", error, *later_replies])
+        return engine, AgentExecutor(chat_engine=engine)
+
+    def test_failure_lists_what_did_not_run_and_offers_retry(self):
+        _, executor = self._stopped()
+        output = executor.execute_task("Publish it", use_planning=True)
+        assert "Not run (1):\n- Step 3: Publish" in output
+        assert "`retry` to continue from step 2" in output
+
+    @pytest.mark.parametrize("command", ["retry", " Resume "])
+    def test_retry_continues_from_the_failed_step(self, command):
+        engine, executor = self._stopped("Because of DNS.", "Converted.", "Published.")
+        executor.execute_task("Publish it", use_planning=True)
+        assert executor.execute_task("why did it fail") == "Because of DNS."
+
+        output = executor.execute_task(command)
+        assert engine.client.prompts()[-2:] == ["Convert", "Publish"]
+        assert "Converted." in output and "Published." in output
+        assert "completed successfully" in output
+        assert "Nothing to resume" in executor.resume_task()
+
+    def test_interrupted_task_can_be_resumed(self):
+        engine, executor = self._stopped("Converted.", "Published.", error=KeyboardInterrupt())
+        with pytest.raises(KeyboardInterrupt):
+            executor.execute_task("Publish it", use_planning=True)
+        assert "Published." in executor.execute_task("resume")
+        assert engine.client.prompts()[-2:] == ["Convert", "Publish"]
+
+    def test_plan_is_not_carried_into_another_session(self):
+        _, executor = self._stopped()
+        executor.execute_task("Publish it", use_planning=True)
+        assert "`retry`" in executor.execute_task("retry")  # reruns, out of replies
+        executor.chat_engine = _engine(["Retry what?"])
+        assert executor.execute_task("retry") == "Retry what?"
+
+    def test_plan_is_forgotten_when_the_conversation_is_cleared(self):
+        engine, executor = self._stopped("Hello.", "Retry what?")
+        executor.execute_task("Publish it", use_planning=True)
+        engine.reset()
+        assert "Nothing to resume" in executor.resume_task()
+        assert executor.execute_task("hello") == "Hello."
+        assert executor.execute_task("retry") == "Retry what?"
+
+    @pytest.mark.parametrize("error", [ConnectionError("offline"), KeyboardInterrupt()])
+    @pytest.mark.parametrize("new_task, replies", [
+        ("Rename all files", [_plan(_step(1, "Rename")), "Renamed."]),
+        ("Rename a.txt", ["Renamed."]),  # Single-step: never gets a plan.
+    ])
+    def test_retry_means_the_task_that_failed_last(self, error, new_task, replies):
+        engine, executor = self._stopped(error, *replies)
+        executor.execute_task("Publish it", use_planning=True)
+        with pytest.raises(type(error)):
+            executor.execute_task(new_task)
+
+        assert "Renamed." in executor.execute_task("retry")
+        assert "Convert" not in engine.client.prompts()[4:]
+        # Nor does the older task come back afterwards.
+        assert "Nothing to resume" in executor.resume_task()
+
+    @pytest.mark.parametrize("bad_turn", [
+        [("", "length")],
+        [[("rename", {})], "I could not rename it."],
+    ])
+    def test_retry_after_a_failed_answer_goes_to_the_model(self, bad_turn):
+        engine = _engine(
+            [self.PLAN, "Fetched.", RuntimeError("network down"), *bad_turn, "Renamed."],
+            tools={"rename": lambda arguments: _result(ToolStatus.ERROR, error_message="busy")},
+        )
+        executor = AgentExecutor(chat_engine=engine)
+        executor.execute_task("Publish it", use_planning=True)
+        executor.execute_task("Rename a.txt")
+        assert executor.execute_task("retry") == "Renamed."
+
+    def test_failed_first_request_can_be_retried_but_not_after_clear(self):
+        engine = _engine([ConnectionError("offline"), "Hi.", ConnectionError("offline"), "What?"])
+        executor = AgentExecutor(chat_engine=engine)
+        with pytest.raises(ConnectionError):
+            executor.execute_task("hello")
+        assert executor.execute_task("retry") == "Hi."
+        assert engine.client.prompts()[-1] == "hello"
+        with pytest.raises(ConnectionError):
+            executor.execute_task("bye")
+        engine.reset()
+        assert executor.execute_task("retry") == "What?"
+
+    def test_retried_calls_are_not_reported_again_after_resuming(self):
+        results = [_result(ToolStatus.TIMEOUT, error_message="timed out"), _result(stdout="ok")]
+        engine = _engine(
+            [_plan(_step(1, "Fetch"), _step(2, "Publish")), [("get", {})], [("get", {})],
+             "Fetched.", RuntimeError("network down"), "Published."],
+            tools={"get": lambda arguments: results.pop(0)},
+        )
+        executor = AgentExecutor(chat_engine=engine)
+        assert "timed out" in executor.execute_task("Publish it", use_planning=True)
+        assert "failed on the way" not in executor.execute_task("retry")
