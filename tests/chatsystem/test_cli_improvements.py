@@ -378,3 +378,28 @@ class TestModelCommand:
 
         assert "Unknown model: gpt-typo" in output(cli)
         assert env.openai.requests[-1]["model"] == "o3-mini"
+
+
+class TestStatsAcrossAgentSwitch:
+    """Money spent before /agent still shows up in /stats after it."""
+
+    def test_cost_and_tool_health_survive(self, env, type_in):
+        from ChatSystem.core.tool_metrics import ToolMetrics
+
+        cli = env.build({"agent": {"default_agent": "teacher"}})
+        cli.chat_engine.tool_metrics["git_stats"] = ToolMetrics(tool_name="git_stats")
+        type_in("teach me chess")
+        cli.run()
+        spent = cli.chat_engine.get_stats()
+        assert spent["total_cost"] > 0
+
+        cli.handle_command("/agent futurist")
+        after = cli.chat_engine.get_stats()
+        assert after["total_cost"] == spent["total_cost"]
+        assert after["total_requests"] == spent["total_requests"]
+        assert "git_stats" in after["tool_metrics"]
+
+        # ... and new requests add to it
+        type_in("and go")
+        cli.run()
+        assert cli.chat_engine.get_stats()["total_cost"] > spent["total_cost"]
