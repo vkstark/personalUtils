@@ -1048,12 +1048,18 @@ Provide a concise summary in 3-5 paragraphs that captures:
 3. Important facts or data mentioned
 4. Any ongoing tasks or action items"""
 
-        # Get summary from LLM, keeping this internal exchange out of the history
+        # Get summary from LLM, keeping this internal exchange out of the history.
+        # Tools are withheld: text being summarized must not trigger actions.
         conversation = getattr(chat_engine, "conversation", None)
         if not isinstance(conversation, ConversationManager):
             conversation = self
-        with conversation._detached_history():
-            response = "".join(chat_engine.chat(prompt))
+        tools = getattr(chat_engine, "tools", [])
+        chat_engine.tools = []
+        try:
+            with conversation._detached_history():
+                response = "".join(chat_engine.chat(prompt))
+        finally:
+            chat_engine.tools = tools
 
         return response[:MAX_SUMMARY_CHARS]
 
