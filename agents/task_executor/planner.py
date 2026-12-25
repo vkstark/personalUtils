@@ -109,7 +109,12 @@ Important:
         self.plans: List[TaskPlan] = []
         self.chat_engine = chat_engine
 
-    def create_plan(self, goal: str, available_tools: List[str]) -> TaskPlan:
+    def create_plan(
+        self,
+        goal: str,
+        available_tools: List[str],
+        model: Optional[str] = None,
+    ) -> TaskPlan:
         """
         Create a task plan based on the goal using LLM intelligence.
 
@@ -119,6 +124,7 @@ Important:
         Args:
             goal: The high-level task goal
             available_tools: List of available tool names
+            model: Model for the planning call. None uses the engine's default.
 
         Returns:
             TaskPlan object with structured steps
@@ -141,7 +147,7 @@ Important:
         attached_tools = self.chat_engine.tools
         self.chat_engine.tools = []
         try:
-            response = "".join(self.chat_engine.chat(prompt))
+            response = "".join(self.chat_engine.chat(prompt, model=model))
         finally:
             self.chat_engine.tools = attached_tools
 

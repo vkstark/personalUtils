@@ -347,3 +347,10 @@ class TestManualActions:
         assert "Step 1: Run manually: delete 7" in output
         assert "timed out" in output
         assert "All steps completed" not in output
+
+
+class TestConfiguredModel:
+    def test_planning_and_steps_both_use_the_agent_model(self):
+        engine = _engine([_plan(_step(1, "Work")), "ok"], model_name="gpt-4o-mini")
+        _run(engine, model="o3-mini")
+        assert [r["model"] for r in engine.client.requests] == ["o3-mini", "o3-mini"]

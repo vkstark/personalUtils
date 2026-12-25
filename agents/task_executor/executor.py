@@ -235,7 +235,7 @@ When executing tasks:
 
         # Step 1: Create plan
         self.reasoner.add_thought("Creating structured plan")
-        plan = self.planner.create_plan(request, available_tools)
+        plan = self.planner.create_plan(request, available_tools, model=self.model)
 
         # Display plan
         plan_summary = self.planner.get_plan_summary(plan)
