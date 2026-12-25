@@ -13,6 +13,7 @@ import argparse
 import contextlib
 import ipaddress
 import json
+import re
 import socket
 import time
 from urllib import request, error, parse
@@ -40,8 +41,32 @@ def _ip_is_blocked(ip_str: str) -> bool:
     )
 
 
+# Header names that carry credentials (Authorization, Cookie, X-API-Key, ...)
+_CREDENTIAL_HEADER = re.compile(
+    r'auth|cookie|token|secret|passw|key|credential|session|signature', re.IGNORECASE)
+
+
+def _same_origin(old_url: str, new_url: str) -> bool:
+    """True if credentials meant for old_url may also be sent to new_url.
+
+    Same host and port, never dropping from https to http. A plain
+    http -> https upgrade on the default ports counts as the same origin.
+    """
+    old, new = parse.urlparse(old_url), parse.urlparse(new_url)
+    if old.hostname != new.hostname:
+        return False
+    ports = {'http': 80, 'https': 443}
+    old_port = old.port or ports.get(old.scheme)
+    new_port = new.port or ports.get(new.scheme)
+    if old.scheme == new.scheme:
+        return old_port == new_port
+    return (old.scheme, old_port, new.scheme, new_port) == ('http', 80, 'https', 443)
+
+
 class _ValidatingRedirectHandler(request.HTTPRedirectHandler):
-    """Follows redirects but refuses to jump to a non-http(s) scheme.
+    """Follows redirects but refuses to jump to a non-http(s) scheme, and
+    drops credential headers when the redirect leaves the original origin
+    (urllib would forward Authorization to whatever host it is sent to).
 
     IP-level validation of the redirect target is handled uniformly by the
     _ssrf_guarded_dns() socket guard, which checks every host resolution
@@ -52,7 +77,15 @@ class _ValidatingRedirectHandler(request.HTTPRedirectHandler):
         scheme = parse.urlparse(newurl).scheme
         if scheme not in ("http", "https"):
             raise SSRFError(f"Refusing redirect to non-http(s) URL: {newurl}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None and not _same_origin(req.full_url, newurl):
+            dropped = [name for name in new_req.headers if _CREDENTIAL_HEADER.search(name)]
+            for name in dropped:
+                new_req.remove_header(name)
+            if dropped:
+                print(f"Redirected to {parse.urlparse(newurl).netloc}: "
+                      f"not forwarding {', '.join(sorted(dropped))}", file=sys.stderr)
+        return new_req
 
 
 @contextlib.contextmanager

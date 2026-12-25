@@ -207,6 +207,11 @@ Recent Requests:
   -H "Authorization: Basic BASE64_CREDENTIALS"
 ```
 
+Redirects are followed, but headers that carry credentials (`Authorization`,
+`Cookie`, `X-API-Key` and similar) are only re-sent to the host you addressed.
+If a redirect leads to another host, or from https to http, they are dropped and
+a note is printed on stderr.
+
 ### Testing Webhooks
 ```bash
 # Send webhook payload
