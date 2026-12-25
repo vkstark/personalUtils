@@ -7,6 +7,8 @@ Hermetic: the OpenAI client is replaced by FakeAPI, which plays back scripted
 replies built from the SDK's own response models.
 """
 
+import json
+
 import pytest
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
@@ -177,3 +179,51 @@ class TestFailedTurn:
             with pytest.raises(ConnectionError):
                 ask(engine, "scan it", stream=True)
         assert [role for role, _ in history(engine)] == ["user", "assistant", "tool"]
+
+
+def assert_api_accepts(messages):
+    """The API's rule: each tool call is answered, once, before anything else follows."""
+    open_calls = []
+    for message in messages:
+        if message["role"] == "tool":
+            open_calls.remove(message["tool_call_id"])
+            continue
+        assert not open_calls, f"no result for tool calls {open_calls}"
+        open_calls = [call["id"] for call in message.get("tool_calls", [])]
+    assert not open_calls, f"no result for tool calls {open_calls}"
+
+
+class TestInterruptedTool:
+    @pytest.mark.parametrize("parallel", [True, False])
+    def test_next_message_still_works(self, parallel, tmp_path):
+        path = tmp_path / "history.json"
+        engine = make_engine(
+            reply(calls=["c1", "c2", "c3"]), reply("still here"),
+            settings=make_settings(parallel_tool_calls=parallel),
+            conversation=ConversationManager(history_file=str(path)),
+        )
+        ran = []
+
+        def tool(name, args):
+            ran.append(name)
+            if len(ran) == 2:
+                raise KeyboardInterrupt
+            return ToolExecutionResult(
+                status=ToolStatus.SUCCESS, tool_name=name, duration=0.1, stdout="scan result"
+            )
+
+        engine.register_tools(TOOLS, tool)
+        with pytest.raises(KeyboardInterrupt):
+            ask(engine, "scan everything", stream=False)
+
+        # Valid at once, in memory and on disk, not only after the next message
+        assert_api_accepts(engine.conversation.get_messages())
+        saved = json.loads(path.read_text(encoding="utf-8"))["messages"]
+        assert [m["role"] for m in saved][-4:] == ["assistant", "tool", "tool", "tool"]
+        results = [m["content"] for m in engine.conversation.get_messages() if m["role"] == "tool"]
+        assert "scan result" in results[0]
+        assert "interrupted" in results[-1]
+
+        assert ask(engine, "are you there?", stream=False) == "still here"
+        assert_api_accepts(engine.client.requests[-1]["messages"])
+        assert engine.tool_call_depth == 0
