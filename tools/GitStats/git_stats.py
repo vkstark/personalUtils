@@ -28,6 +28,8 @@ _GIT_HARDENING = [
     "-c", "core.hooksPath=/dev/null",
     "-c", "core.pager=cat",
     "-c", "log.showSignature=false",
+    # Name files from the repository root, wherever git is started
+    "-c", "diff.relative=false",
 ]
 
 # One `git log -z --numstat` entry. The path is empty for renames, where the old
@@ -284,8 +286,10 @@ class GitStats:
 
     def _analyze_files(self):
         """Analyze file statistics"""
-        # Get all files in the repository
-        files_output = self._run_git_command(['ls-files', '-z'])
+        # Get all files in the repository, named from its root as in the history,
+        # also when started in a subdirectory. Don't change to the root for this:
+        # the repository's config (core.worktree) can name any directory as such.
+        files_output = self._run_git_command(['ls-files', '--full-name', '-z', ':/'])
         if files_output:
             all_files = [f for f in files_output.split('\0') if f]
             self.stats['total_files'] = len(all_files)
