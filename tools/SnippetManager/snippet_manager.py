@@ -103,16 +103,36 @@ class SnippetManager:
         return f"{color}{text}{Colors.RESET}"
 
     def _load(self):
-        """Load snippets from storage"""
-        if self.storage_path.exists():
-            try:
-                with open(self.storage_path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                    for snippet_data in data:
-                        snippet = Snippet.from_dict(snippet_data)
-                        self.snippets[snippet.id] = snippet
-            except Exception as e:
-                print(f"Warning: Could not load snippets: {e}", file=sys.stderr)
+        """Load snippets from storage
+
+        Raises ValueError if the store can't be read in full: carrying on with
+        a partial collection would make the next save delete the rest.
+        """
+        if not self.storage_path.exists():
+            return
+
+        try:
+            text = self.storage_path.read_text(encoding='utf-8')
+            data = json.loads(text) if text.strip() else []
+            if not isinstance(data, list):
+                raise ValueError("expected a JSON list of snippets")
+
+            snippets: Dict[str, Snippet] = {}
+            for number, snippet_data in enumerate(data, 1):
+                try:
+                    snippet = Snippet.from_dict(snippet_data)
+                except TypeError as e:
+                    raise ValueError(f"entry {number} is invalid: {e}") from e
+                if snippet.id in snippets:
+                    raise ValueError(f"entry {number} repeats the ID '{snippet.id}'")
+                snippets[snippet.id] = snippet
+        except (OSError, ValueError) as e:
+            raise ValueError(
+                f"Could not load snippets from {self.storage_path}: {e}. "
+                "The file was left unchanged; repair it or move it aside."
+            ) from e
+
+        self.snippets = snippets
 
     def _save(self):
         """Save snippets to storage"""
