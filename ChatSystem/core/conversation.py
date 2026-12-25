@@ -646,9 +646,10 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
             # can no longer destroy the existing history (the previous O_TRUNC
             # open truncated the live file before writing). mkstemp creates the
             # file 0600, so the replaced file keeps owner-only permissions.
-            fd, tmp_path = tempfile.mkstemp(
-                dir=self.history_file.parent, prefix=self.history_file.name + "."
-            )
+            # Resolve symlinks first: replacing the link itself would cut the
+            # user's real (e.g. synced) file off from the conversation.
+            target = Path(os.path.realpath(self.history_file))
+            fd, tmp_path = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     # Use compact serialization (no indent, separators=(',', ':')) for speed and size
@@ -656,7 +657,7 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
                     json.dump(history_data, f, separators=(',', ':'))
                     f.flush()
                     os.fsync(f.fileno())
-                os.replace(tmp_path, self.history_file)
+                os.replace(tmp_path, target)
                 self._record_own_write()
             except Exception:
                 # Leave the live file untouched; clean up the temp file.
@@ -788,14 +789,16 @@ When users ask you to perform tasks, analyze if any tools can help. Break comple
 
     def _set_aside_unloadable_history(self):
         """Move a history file that failed to load out of the way of future saves."""
-        if not self.history_file.is_file():
+        # The real file, so that a symlink stays in place for the next save
+        source = Path(os.path.realpath(self.history_file))
+        if not source.is_file():
             return
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        backup = self.history_file.with_name(f"{self.history_file.name}.corrupt-{stamp}")
+        backup = source.with_name(f"{source.name}.corrupt-{stamp}")
         try:
             with contextlib.suppress(OSError):
-                os.chmod(self.history_file, 0o600)
-            os.rename(self.history_file, backup)
+                os.chmod(source, 0o600)
+            os.rename(source, backup)
             print(f"Warning: The original file was kept as {backup}")
         except OSError as e:
             # Never overwrite what could not be set aside.
