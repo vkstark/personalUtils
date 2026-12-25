@@ -108,3 +108,20 @@ class TestUndoFromAnotherDirectory:
 
         assert box.files() == {"project/draft.txt": "mine", "other/final.txt": "unrelated"}
         assert result.returncode == 0
+
+
+class TestNewNamesStayInTheDirectory:
+    @pytest.mark.parametrize("args", [
+        ("prefix", "--prefix", "../"),
+        ("replace", "-f", "-", "-r", "/"),
+        ("sequential", "-t", "../{name}_{n}"),
+    ])
+    def test_path_separator_is_refused(self, box, args):
+        box.write("photos/2024-trip.jpg", "pixels")
+        (box.work / "photos" / "2024").mkdir()
+
+        result = box.run(*args, "photos/2024-trip.jpg")
+
+        assert box.files() == {"photos/2024-trip.jpg": "pixels"}
+        assert "path separator" in result.stdout
+        assert result.returncode == 1
