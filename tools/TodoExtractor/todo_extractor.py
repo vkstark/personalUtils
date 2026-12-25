@@ -167,7 +167,10 @@ class TodoExtractor:
 
         self.tags = tags or self.DEFAULT_TAGS
         # Use set for O(1) extension checks
-        self.extensions = set(extensions or self.DEFAULT_EXTENSIONS)
+        # Accept "py", ".PY" and "*.py" for ".py"
+        self.extensions = {
+            '.' + ext.lstrip('*.').lower() for ext in extensions or self.DEFAULT_EXTENSIONS
+        }
         # Always skip the defaults; normpath turns "vendor/" (shell completion) into "vendor"
         self.exclude_dirs = self.DEFAULT_EXCLUDE_DIRS | {
             os.path.normpath(name) for name in exclude_dirs or []
@@ -217,7 +220,7 @@ class TodoExtractor:
 
     def _should_scan_file(self, filepath: str) -> bool:
         """Check if file should be scanned"""
-        ext = os.path.splitext(filepath)[1]
+        ext = os.path.splitext(filepath)[1].lower()
         return ext in self.extensions
 
     @staticmethod

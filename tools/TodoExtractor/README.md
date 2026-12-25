@@ -66,7 +66,7 @@ ln -s $(pwd)/todo_extractor.py ~/bin/todoextract
 ./todo_extractor.py . --tags TODO FIXME
 
 # Scan specific file types
-./todo_extractor.py . --extensions .py .js .ts
+./todo_extractor.py . --extensions .py .js .ts   # or: py js ts
 
 # Exclude additional directories
 ./todo_extractor.py . --exclude-dirs vendor external
