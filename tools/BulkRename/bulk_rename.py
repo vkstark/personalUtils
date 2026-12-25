@@ -223,6 +223,21 @@ class BulkRename:
                 print(f"Error generating new name for {old_name}: {e}")
             return None
 
+    def _name_error(self, new_name: str) -> Optional[str]:
+        """Return why new_name can't be used as a filename, or None if it can"""
+        # A separator would move the file to another directory instead of renaming it
+        if any(sep in new_name for sep in (os.sep, os.altsep) if sep):
+            return f"New name contains a path separator: {new_name}"
+        if new_name in ('.', '..'):
+            return f"New name is not a valid filename: {new_name}"
+        return None
+
+    def _report_error(self, filepath: Path, error: str):
+        """Count and print a file that can't be renamed"""
+        self.stats['errors'] += 1
+        status = self._colorize("✗", Colors.BRIGHT_RED)
+        print(f"{status} {filepath.name} - {self._colorize(error, Colors.RED)}")
+
     def _is_occupied(self, src: Path, dst: Path) -> bool:
         """True if renaming src to dst would overwrite something else"""
         # lexists: a dangling symlink is still an entry that rename() would destroy
@@ -279,10 +294,15 @@ class BulkRename:
             new_name = self._generate_new_name(filepath, mode, **kwargs)
 
             if new_name and new_name != filepath.name:
-                rename_plan.append((filepath, new_name))
+                name_error = self._name_error(new_name)
+                if name_error:
+                    self._report_error(filepath, name_error)
+                else:
+                    rename_plan.append((filepath, new_name))
 
         if not rename_plan:
-            print(self._colorize("No files need to be renamed", Colors.YELLOW))
+            if not self.stats['errors']:
+                print(self._colorize("No files need to be renamed", Colors.YELLOW))
             return 0
 
         # Show preview
@@ -307,9 +327,7 @@ class BulkRename:
                 if self.verbose or self.dry_run:
                     print(f"{status} {old_path.name} → {self._colorize(new_name, Colors.GREEN)}")
             else:
-                self.stats['errors'] += 1
-                status = self._colorize("✗", Colors.BRIGHT_RED)
-                print(f"{status} {old_path.name} - {self._colorize(error, Colors.RED)}")
+                self._report_error(old_path, error)
 
         # Save history
         if not self.dry_run and self.backup and self.current_operation:

@@ -144,6 +144,9 @@ Remove specific patterns from filenames:
 ./bulk_rename.py replace -f "old" -r "new" -v *.txt
 ```
 
+New names are filenames, not paths: a rename that would introduce a path separator
+(for example `--prefix "../"`) is refused, so files never leave their directory.
+
 ### Undo & History
 
 Undo never overwrites: if a new file has taken an original name in the meantime,
