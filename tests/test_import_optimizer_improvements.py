@@ -195,3 +195,57 @@ class TestOrganizeOutput:
         names = import_optimizer._stdlib_modules()
         assert {'sys', 'asyncio', 'dataclasses', 'json'} <= names
         assert 'pytest' not in names
+
+
+class TestFilesThatCannotBeAnalyzed:
+    """Input that was never analyzed must not look like a clean result"""
+
+    @pytest.fixture
+    def cli(self, tmp_path):
+        def run(*argv):
+            return subprocess.run(
+                [sys.executable, str(SCRIPT), '--no-color', *argv],
+                cwd=tmp_path, capture_output=True, encoding='utf-8', timeout=60,
+                env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+        return run
+
+    @pytest.mark.parametrize('command', ['unused', 'organize'])
+    def test_missing_path_fails(self, cli, command):
+        result = cli(command, 'no_such_file.py')
+        assert result.returncode == 1
+        assert 'No such file' in result.stderr
+        assert result.stdout == ''
+
+    def test_organize_reports_syntax_error(self, cli, tmp_path):
+        (tmp_path / 'bad.py').write_text('import os\ndef broken x\n')
+        result = cli('organize', 'bad.py')
+        assert result.returncode == 1
+        assert 'Syntax error' in result.stderr
+
+    def test_directory_scan_names_skipped_files(self, cli, tmp_path):
+        (tmp_path / 'bad.py').write_text('import os\ndef broken x\n')
+        assert cli('unused', '.').returncode == 1  # nothing was checked
+
+        (tmp_path / 'good.py').write_text('import json\n')
+        result = cli('unused', '.')
+        assert result.returncode == 0
+        assert 'json' in result.stdout
+        assert '1 file(s) could not be analyzed, 1 checked' in result.stdout
+        assert 'bad.py' in result.stderr
+
+    def test_directory_without_python_files_is_not_clean(self, cli, tmp_path):
+        (tmp_path / 'src').mkdir()
+        (tmp_path / 'src' / 'a.py').write_text('import json\n')
+        result = cli('unused', '.')
+        assert 'No unused imports' not in result.stdout
+        assert 'use -r' in result.stdout
+
+    @pytest.mark.parametrize('source', [
+        b'\xef\xbb\xbfimport os\nimport json\nos.getcwd()\n',
+        b'# -*- coding: latin-1 -*-\nimport os\nimport json\nos.getcwd()\ns = "\xe9"\n',
+    ], ids=['utf8-bom', 'latin-1'])
+    def test_declared_encodings_are_read(self, tmp_path, analyzer, source):
+        path = tmp_path / 'encoded.py'
+        path.write_bytes(source)
+        analysis = analyzer.analyze_file(str(path))
+        assert [imp['name'] for imp in analysis.get('unused', [])] == ['json']

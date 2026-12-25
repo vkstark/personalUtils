@@ -162,6 +162,9 @@ class ImportAnalyzer:
         self.verbose = verbose
         # Bolt: Store excluded directories as a set for O(1) membership lookups
         self.exclude_dirs = set(exclude_dirs) if exclude_dirs is not None else self.DEFAULT_EXCLUDE_DIRS
+        # Filled by find_unused_in_directory()
+        self.files_scanned = 0
+        self.scan_errors: Dict[str, str] = {}
 
     def _supports_color(self) -> bool:
         """Check if terminal supports color output"""
@@ -177,20 +180,21 @@ class ImportAnalyzer:
     def analyze_file(self, filepath: str) -> Dict:
         """Analyze imports in a Python file"""
         try:
-            with open(filepath, 'r', encoding='utf-8') as f:
+            # Bytes, so that a BOM or "# -*- coding: ... -*-" line is honoured
+            with open(filepath, 'rb') as f:
                 source = f.read()
         except Exception as e:
             return {'error': str(e)}
 
         try:
             tree = ast.parse(source, filepath)
-        except SyntaxError as e:
+        except (SyntaxError, ValueError, RecursionError) as e:
             return {'error': f"Syntax error: {e}"}
 
         imports = []
         used_names = set()
         typing_names = {'list', 'dict', 'tuple', 'set', 'frozenset', 'type'}
-        source_lines = source.split('\n')
+        source_lines = source.decode('utf-8', errors='replace').split('\n')
 
         movable = _movable_imports(tree)
 
@@ -266,33 +270,44 @@ class ImportAnalyzer:
         return any(_NOQA.search(line) for line in source_lines[node.lineno - 1:end])
 
     def find_unused_in_directory(self, directory: str, recursive: bool = True) -> Dict[str, List]:
-        """Find unused imports in directory"""
+        """Find unused imports in directory
+
+        Files and folders that could not be analyzed are left in
+        self.scan_errors (path -> reason), and self.files_scanned counts the rest.
+        """
         directory_path = Path(directory)
-        results = {}
+        results: Dict[str, List] = {}
+        self.files_scanned = 0
+        self.scan_errors = {}
+
+        def on_error(e: OSError) -> None:
+            self.scan_errors[str(e.filename or directory)] = e.strerror or str(e)
+
+        def check(filepath: str) -> None:
+            analysis = self.analyze_file(filepath)
+            if 'error' in analysis:
+                self.scan_errors[filepath] = analysis['error']
+                return
+            self.files_scanned += 1
+            if analysis['unused']:
+                results[filepath] = analysis['unused']
 
         # Bolt: Optimized scanning with directory pruning to avoid scanning virtualenvs, build artifacts, etc.
         if recursive:
-            for root, dirs, files in os.walk(directory_path):
+            for root, dirs, files in os.walk(directory_path, onerror=on_error):
                 # In-place modification of dirs to prune excluded directories immediately
                 dirs[:] = [d for d in dirs if d not in self.exclude_dirs]
                 for file in files:
                     if file.endswith('.py'):
-                        filepath = os.path.join(root, file)
-                        analysis = self.analyze_file(filepath)
-                        if 'error' not in analysis and analysis.get('unused'):
-                            results[filepath] = analysis['unused']
+                        check(os.path.join(root, file))
         else:
             # Bolt: Optimize non-recursive path using os.scandir which avoids glob overhead
             try:
                 for entry in os.scandir(directory_path):
                     if entry.is_file() and entry.name.endswith('.py'):
-                        filepath = entry.path
-                        analysis = self.analyze_file(filepath)
-                        if 'error' not in analysis and analysis.get('unused'):
-                            results[filepath] = analysis['unused']
+                        check(entry.path)
             except OSError as e:
-                if self.verbose:
-                    print(f"Error scanning directory {directory}: {e}", file=sys.stderr)
+                on_error(e)
 
         return results
 
@@ -458,11 +473,31 @@ Examples:
                             line_info = analyzer._colorize(f"line {imp['line']}", Colors.DIM)
                             print(f"  - {imp['name']} ({line_info})")
                         print()
-                else:
+                elif analyzer.files_scanned:
                     print(analyzer._colorize("✓ No unused imports found", Colors.GREEN))
+                elif not analyzer.scan_errors:
+                    hint = "" if args.recursive else " (use -r to include subdirectories)"
+                    print(f"No Python files found in {path}{hint}")
+
+                for filepath, reason in analyzer.scan_errors.items():
+                    print(f"Could not analyze {filepath}: {reason}", file=sys.stderr)
+                if analyzer.scan_errors:
+                    print(f"{len(analyzer.scan_errors)} file(s) could not be analyzed, "
+                          f"{analyzer.files_scanned} checked")
+                    if not analyzer.files_scanned:
+                        sys.exit(1)
+
+            else:
+                print(f"Error: No such file or directory: {path}", file=sys.stderr)
+                sys.exit(1)
 
         elif args.command == 'organize':
-            imports = analyzer.analyze_file(args.file).get('imports', [])
+            analysis = analyzer.analyze_file(args.file)
+            if 'error' in analysis:
+                print(f"Error: {analysis['error']}", file=sys.stderr)
+                sys.exit(1)
+
+            imports = analysis['imports']
             stdlib, third_party, local = analyzer.group_imports(imports, args.file)
             future = [imp for imp in stdlib if imp['module'] == '__future__']
             stdlib = [imp for imp in stdlib if imp['module'] != '__future__']

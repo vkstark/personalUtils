@@ -132,8 +132,12 @@ from .utils import helper
 
 ## Exit Codes
 
-- `0` - Success
-- `1` - Error
+- `0` - Success, whether or not unused imports were found
+- `1` - Error: the path doesn't exist, or the file (for a directory, every file) can't be
+  read or parsed
+
+When only some files in a directory can't be analyzed, the rest are reported as usual, each
+failure is printed on stderr, and the output ends with how many were skipped.
 
 ## Author
 
