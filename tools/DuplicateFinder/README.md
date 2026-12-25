@@ -307,6 +307,9 @@ display options:
    scanned once, and hard links to the same data are not reported
 7. **Symbolic links to files are ignored**, so a link is never kept in place of
    the real file
+8. **Content is compared again before each deletion**: a file is removed only if it
+   is byte-for-byte identical to the kept one. With `--by-name`, files that share a
+   name but not their content are listed and never deleted
 
 ## Performance Tips
 

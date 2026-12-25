@@ -274,10 +274,38 @@ class DuplicateFinder:
 
         return empty_files
 
+    def _same_content(self, file1: str, file2: str, chunk_size: int = 131072) -> bool:
+        """Compare two files byte by byte"""
+        with open(file1, 'rb') as f1, open(file2, 'rb') as f2:
+            while True:
+                chunk = f1.read(chunk_size)
+                if chunk != f2.read(chunk_size):
+                    return False
+                if not chunk:
+                    return True
+
+    def _is_safe_to_delete(self, filepath: str, keep_file: str) -> bool:
+        """Check that the content of filepath survives in keep_file"""
+        try:
+            if os.path.samefile(filepath, keep_file):
+                reason = "is the kept file itself"
+            elif self._same_content(filepath, keep_file):
+                return True
+            else:
+                reason = "content differs from the kept file"
+        except OSError as e:
+            reason = f"could not compare with the kept file: {e}"
+        print(f"  {self._colorize('Not deleting:', Colors.YELLOW)} {filepath} ({reason})")
+        return False
+
     def delete_duplicates(self, duplicates: Dict[str, List[str]],
                          keep: str = 'first', dry_run: bool = True,
                          interactive: bool = False) -> int:
-        """Delete duplicate files"""
+        """Delete duplicate files.
+
+        Every file is compared with the kept one right before it is removed: files
+        grouped by name may hold different data, and files can change after the scan.
+        """
 
         deleted_count = 0
 
@@ -302,10 +330,16 @@ class DuplicateFinder:
             print(f"\n{self._colorize('Keeping:', Colors.GREEN)} {keep_file}")
 
             for filepath in delete_files:
+                if not self._is_safe_to_delete(filepath, keep_file):
+                    continue
+
                 if interactive:
                     response = input(f"  Delete {filepath}? (y/N): ")
                     if response.lower() not in ['y', 'yes']:
                         print(f"  {self._colorize('Skipped:', Colors.YELLOW)} {filepath}")
+                        continue
+                    # The prompt may have been open for a while
+                    if not self._is_safe_to_delete(filepath, keep_file):
                         continue
 
                 if dry_run:

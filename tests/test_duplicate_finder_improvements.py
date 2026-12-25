@@ -95,3 +95,49 @@ class TestSymlinks:
 
         assert real.exists(), result.stdout
         assert "Skipping symbolic link" in result.stderr
+
+
+class TestDeleteVerifiesContent:
+    """Deleting must never lose data that the kept file doesn't have"""
+
+    def test_by_name_keeps_files_with_different_content(self, tmp_path):
+        write(tmp_path / "a" / "README", "about a")
+        write(tmp_path / "b" / "README", "about b")
+
+        result = run(tmp_path, ".", "-r", "--by-name", "--delete", "--force")
+
+        assert (tmp_path / "a" / "README").exists() and (tmp_path / "b" / "README").exists()
+        assert "content differs" in result.stdout
+        assert "Deleted 0 file(s)" in result.stdout
+
+    def test_by_name_still_deletes_identical_files(self, tmp_path):
+        write(tmp_path / "a" / "README", "same")
+        write(tmp_path / "b" / "README", "same")
+
+        run(tmp_path, ".", "-r", "--by-name", "--delete", "--force")
+
+        assert len(list(tmp_path.rglob("README"))) == 1
+
+    def test_file_edited_after_the_scan_is_not_deleted(self, tmp_path):
+        first = write(tmp_path / "1.txt", "draft")
+        second = write(tmp_path / "2.txt", "draft")
+        finder = DuplicateFinder(colors=False)
+        duplicates = finder.find_by_hash([str(tmp_path)])
+
+        second.write_text("final version")
+        deleted = finder.delete_duplicates(duplicates, dry_run=False)
+
+        assert deleted == 0
+        assert first.exists() and second.read_text() == "final version"
+
+    def test_nothing_is_deleted_when_the_kept_file_is_gone(self, tmp_path):
+        write(tmp_path / "1.txt", "data")
+        write(tmp_path / "2.txt", "data")
+        finder = DuplicateFinder(colors=False)
+        duplicates = finder.find_by_hash([str(tmp_path)])
+        (group,) = duplicates.values()
+
+        os.remove(group[0])
+
+        assert finder.delete_duplicates(duplicates, dry_run=False) == 0
+        assert Path(group[1]).read_text() == "data"
